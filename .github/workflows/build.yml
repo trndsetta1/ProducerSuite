@@ -1,0 +1,83 @@
+name: Build Producer Suite (29 VST3 plugins + installer)
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  plugin:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: [ArcadeSynth, BadSignal, ChoirStack, DriftEcho, DrumShaper, DuskEnsemble, FXBowl, FireScanner,
+                 FlipChop, GlideChords, GrainSlicer, HammerModel, HauntedComb, KeyFlanger, LateNightEP, LoopEcho3H,
+                 LyricVoice, NitroEra, NoteCatcher, NoteSculpt, PetalDrift, PrismVerb, SandResonator, SawWall,
+                 SpectralSmear, TidePluck, VisionFX, VocalMoon, AcidRoller]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source
+        shell: pwsh
+        run: tar -xzf src.tar.gz
+      - name: Configure
+        shell: pwsh
+        run: |
+          if ("${{ matrix.plugin }}" -eq "AcidRoller") { cmake -S ProducerSuite/AcidRoller -B build -A x64 }
+          else { cmake -S ProducerSuite -B build -A x64 -DSUITE_ONLY=${{ matrix.plugin }} }
+      - name: Build VST3
+        run: cmake --build build --config Release --target ${{ matrix.plugin }}_VST3 --parallel
+      - name: Show output
+        shell: pwsh
+        run: Get-ChildItem build\${{ matrix.plugin }}_artefacts\Release\VST3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vst3-${{ matrix.plugin }}
+          path: build/${{ matrix.plugin }}_artefacts/Release/VST3/
+
+  installer:
+    needs: plugin
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source
+        shell: pwsh
+        run: tar -xzf src.tar.gz
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vst3-*
+          merge-multiple: true
+          path: vst3
+      - name: List plugins
+        shell: pwsh
+        run: |
+          Get-ChildItem vst3 -Directory | Select-Object Name
+          "Plugins: $((Get-ChildItem vst3 -Directory -Filter *.vst3).Count)"
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build installer .exe
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" ProducerSuite\installer\ProducerSuite.iss'
+      - name: Create SHA-256 checksum
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem ProducerSuite\installer\Output\*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          "$hash  $($exe.Name)" | Out-File -Encoding ascii "ProducerSuite\installer\Output\SHA256.txt"
+          "### Installer fingerprint (SHA-256)" >> $env:GITHUB_STEP_SUMMARY
+          "``$hash``  $($exe.Name)" >> $env:GITHUB_STEP_SUMMARY
+      - name: GitHub build attestation
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ProducerSuite/installer/Output/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Producer-Suite-Windows-Installer
+          path: |
+            ProducerSuite/installer/Output/*.exe
+            ProducerSuite/installer/Output/SHA256.txt
