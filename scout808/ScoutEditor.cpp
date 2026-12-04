@@ -11,7 +11,7 @@ namespace suite
 {
 namespace
 {
-constexpr int kW = 1100, kH = 690;
+constexpr int kW = 1100, kH = 730;
 const juce::Colour kGold (0xfff0c766), kGoldDim (0xff9b8a62), kGoldDark (0xff6f6448), kInk (0xfff4ead2),
                    kPanelTop (0xff1c1a1f), kPanelBot (0xff121114), kEdge (0xff2b2620), kWell (0xff0b0a0d);
 
@@ -328,6 +328,15 @@ public:
         g.setColour (juce::Colours::black.withAlpha (0.35f));
         g.fillRoundedRectangle (r.expanded (4.0f), 8.0f);
 
+        if (notes.empty() && proc.getEngine().vis[0].load() > 0.5f)
+        {
+            const int dots = (int) (juce::Time::getMillisecondCounter() / 300) % 4;
+            g.setColour (kGold); g.setFont (uiFont (17.0f));
+            g.drawText ("ANALYSING" + juce::String::repeatedString (".", dots), r, juce::Justification::centred);
+            g.setColour (kGoldDim); g.setFont (uiFont (11.5f, false));
+            g.drawText ("finding the key and the bass notes", r.translated (0, 26), juce::Justification::centred);
+            return;
+        }
         if (notes.empty())
         {
             juce::Path dash; dash.addRoundedRectangle (r.reduced (20.0f), 14.0f);
@@ -518,7 +527,7 @@ private:
 };
 
 //==============================================================================
-// Everything is laid out at 1100x690 and scaled as one piece when the window is resized.
+// Everything is laid out at 1100x730 and scaled as one piece when the window is resized.
 class Content : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
@@ -547,12 +556,22 @@ public:
         auto knob = [this] (const char* id, const char* t) { knobs.push_back (std::make_unique<KnobCell> (proc, id, t)); addAndMakeVisible (*knobs.back()); };
         knob ("bpm", "SAMPLE BPM"); knob ("sens", "SENSITIVITY"); knob ("samplelvl", "SAMPLE LVL");
         knob ("basslvl", "808 LEVEL"); knob ("decay", "DECAY"); knob ("punch", "PUNCH"); knob ("drive", "DRIVE"); knob ("glide", "GLIDE");
+        knob ("duck", "DUCK SAMPLE"); knob ("sub", "SUB LAYER"); knob ("click", "CLICK");
         auto box = [this] (const char* id, const char* t) { boxes.push_back (std::make_unique<BoxCell> (proc, id, t)); addAndMakeVisible (*boxes.back()); };
         box ("temposrc", "SAMPLE TEMPO"); box ("key", "KEY"); box ("scale", "SCALE"); box ("style", "NOTE STYLE");
         box ("grid", "SNAP"); box ("octave", "808 OCTAVE"); box ("minlen", "SHORTEST NOTE");
+        box ("groove", "REROLL STYLE"); box ("type", "808 TYPE");
         lock.setButtonText ("LOCK TO KEY");
         addAndMakeVisible (lock);
         lockAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "lock", lock);
+        followKick.setButtonText ("FOLLOW KICK");
+        followKick.setTooltip ("Rerolls put 808 hits where the sample's kick drum hits");
+        addAndMakeVisible (followKick);
+        followAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "followkick", followKick);
+        limiter.setButtonText ("LIMITER");
+        limiter.setTooltip ("Keeps the 808 + sample from clipping");
+        addAndMakeVisible (limiter);
+        limitAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "limit", limiter);
 
         status.setJustificationType (juce::Justification::centredRight);
         status.setFont (uiFont (11.0f, false));
@@ -608,7 +627,7 @@ public:
         // control plates
         for (auto& pr : { sampleArea, voiceArea, detectArea })
             plate (g, pr.toFloat(), 18.0f);
-        plateTitle (g, sampleArea.toFloat(), "SAMPLE");
+        plateTitle (g, sampleArea.toFloat(), "SAMPLE + MIX");
         plateTitle (g, voiceArea.toFloat(), "808 VOICE");
         plateTitle (g, detectArea.toFloat(), "DETECTION");
     }
@@ -627,24 +646,32 @@ public:
         speaker.setBounds (18, 94, 300, 300);
         roll.setBounds (334, 94, kW - 352, 300);
 
-        sampleArea = { 18, 410, 282, 262 };
-        voiceArea  = { 316, 410, 450, 262 };
-        detectArea = { 782, 410, 300, 262 };
+        sampleArea = { 18, 410, 282, 302 };
+        voiceArea  = { 316, 410, 450, 302 };
+        detectArea = { 782, 410, 300, 302 };
         bg = {};
-        for (size_t i = 0; i < knobs.size(); ++i)
+        const int cw = 84, ch = cw - 8 + 36;
+        auto place = [&] (size_t i, juce::Rectangle<int> a, int n, int k, int row)
         {
-            const bool v = i >= 3;
-            auto& a = v ? voiceArea : sampleArea;
-            const int n = v ? 5 : 3, k = (int) (v ? i - 3 : i);
-            const int cw = 84, x0 = a.getX() + (a.getWidth() - n * cw) / 2;
-            knobs[i]->setBounds (x0 + k * cw, a.getY() + 36, cw, cw - 8 + 36);
-        }
-        for (size_t i = 0; i < boxes.size(); ++i)
+            const int x0 = a.getX() + (a.getWidth() - n * cw) / 2;
+            knobs[i]->setBounds (x0 + k * cw, a.getY() + 32 + row * (ch + 2), cw, ch);
+        };
+        // knobs: 0 bpm 1 sens 2 samplelvl | 3 level 4 decay 5 punch 6 drive 7 glide | 8 duck | 9 sub 10 click
+        place (0, sampleArea, 3, 0, 0); place (1, sampleArea, 3, 1, 0); place (2, sampleArea, 3, 2, 0);
+        place (8, sampleArea, 3, 0, 1);
+        limiter.setBounds (sampleArea.getX() + 112, sampleArea.getY() + 32 + ch + 2 + 30, 150, 30);
+        for (int k = 0; k < 5; ++k) place ((size_t) (3 + k), voiceArea, 5, k, 0);
+        place (9, voiceArea, 5, 0, 1); place (10, voiceArea, 5, 1, 1);
+        // boxes: 0 temposrc 1 key 2 scale 3 style 4 grid 5 octave 6 minlen 7 groove 8 type
+        boxes[8]->setBounds (voiceArea.getX() + (voiceArea.getWidth() - 5 * cw) / 2 + 2 * cw + 12, voiceArea.getY() + 32 + ch + 2 + 22, 190, 46);
+        for (size_t i = 0; i < 7; ++i)
         {
             const int col = (int) i % 2, row = (int) i / 2;
-            boxes[i]->setBounds (detectArea.getX() + 14 + col * 140, detectArea.getY() + 32 + row * 54, 132, 46);
+            boxes[i]->setBounds (detectArea.getX() + 14 + col * 140, detectArea.getY() + 32 + row * 52, 132, 46);
         }
-        lock.setBounds (detectArea.getX() + 14 + 140, detectArea.getY() + 32 + 3 * 54 + 14, 140, 30);
+        lock.setBounds (detectArea.getX() + 14 + 140, detectArea.getY() + 32 + 3 * 52 + 14, 140, 30);
+        boxes[7]->setBounds (detectArea.getX() + 14, detectArea.getY() + 32 + 4 * 52, 132, 46);
+        followKick.setBounds (detectArea.getX() + 14 + 140, detectArea.getY() + 32 + 4 * 52 + 14, 140, 30);
     }
 
     bool isInterestedInFileDrag (const juce::StringArray& files) override
@@ -710,8 +737,8 @@ private:
     juce::TextButton reroll { "REROLL" }, original { "ORIGINAL" }, load { "LOAD" }, exportMidi { "EXPORT MIDI" };
     std::vector<std::unique_ptr<KnobCell>> knobs;
     std::vector<std::unique_ptr<BoxCell>> boxes;
-    juce::ToggleButton lock;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockAtt;
+    juce::ToggleButton lock, followKick, limiter;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockAtt, followAtt, limitAtt;
     juce::Label status;
     int statusTimer = 0;
     std::unique_ptr<juce::FileChooser> chooser;
