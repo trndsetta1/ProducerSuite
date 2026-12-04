@@ -1,0 +1,14 @@
+808 Scout is installed.
+
+It is in:  C:\Program Files\Common Files\VST3\Producer Suite\808 Scout.vst3
+
+In FL Studio:
+1. Options > Manage plugins > Find installed plugins (or "Start scan").
+2. 808 Scout shows up under Generators.
+
+How to use it:
+- Drag a melody or sample onto the screen (or click LOAD).
+- 808 Scout finds the bass notes and the key and lays them out as 808 notes.
+- Drag notes to fix them, double-click a note to reset it.
+- It plays a built-in 808 under your sample, in sync with your song.
+- Export MIDI to get 808-ready notes (saved to your Desktop).
