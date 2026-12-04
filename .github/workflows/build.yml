@@ -2,6 +2,7 @@ name: Build Producer Suite (29 VST3 plugins + installer)
 
 on:
   push:
+    paths-ignore: ['scout808/**', '.github/workflows/**']
   workflow_dispatch:
 
 permissions:
