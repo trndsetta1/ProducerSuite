@@ -1,25 +1,29 @@
-// 808 SCOUT v2 - drop in a melody or sample; it finds the bass notes and the key, lays them out
-// as 808 notes you can fix, plays them on a built-in 808 under your sample in sync with the
-// song, and exports 808-ready MIDI. (Inspired by the feature set of Ashborne Audio's 808
-// FINDER; original implementation.)
+// 808 SCOUT v3 - drop in a melody or sample; it finds the bass notes, the chords and the key,
+// lays the bass notes out as 808 MIDI you can fix, plays them on a built-in 808 under your
+// sample, and exports 808-ready MIDI (drag it straight into your DAW).
+// (Workflow modelled on Ashborne Audio's 808 FINDER; original implementation.)
 //
-// v2 engine:
 //  * detection: harmonic/percussive split (drums are ignored), bass + chord evidence,
-//    Viterbi smoothing, finer time steps, key-aware.
-//  * 808 voice: 4 types (Clean Sub, Hard, Memphis, Long Slide), sub layer, attack click,
-//    legato slides, velocity.
-//  * rerolls: Trap / Drill / Memphis / R&B grooves, can follow the sample's kick, accents,
-//    rolls and slides (exported as overlapping MIDI notes so FL slides them).
-//  * mix: sample ducks under the 808, output limiter.
+//    Viterbi smoothing, onset snapping, key detection, chord names, "to check" flags.
+//  * detect controls: low-pass (bass band), sensitivity, minimum length in ms.
+//  * output: root notes or bass line, quantize (off / 1/16 / 1/8 / 1/4 / bar),
+//    808 range (low/high), octave, FL / standard / Ableton note names.
+//  * tempo: from the file name, from the loop length, from the song, or set by hand.
+//  * editing: move, resize, add, delete, undo; edits are saved with the project.
+//  * 808 voice: 4 types, sub, click, slides; rerolls in 4 grooves; ducking + limiter.
 #include "core/PluginDef.h"
 #include "core/EventLoop.h"
 #include "dsp/DSP.h"
 #include "dsp/FFT.h"
 #include "dsp/Sample.h"
+#include "../../../scout808/ScoutApi.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <numeric>
+#include <sstream>
 #include <thread>
 
 using namespace suite;
@@ -27,17 +31,19 @@ using namespace suite;
 namespace
 {
 enum P { TEMPO_SRC, BPM, KEY, SCALE, STYLE, GRID, OCTAVE, SENS, MINLEN, LOCK,
+         LOWPASS, RANGE_LO, RANGE_HI, NOTENAMES,
          SAMPLE_LVL, BASS_LVL, DECAY, PUNCH, DRIVE, GLIDE,
          TYPE808, SUB, CLICK, GROOVE, FOLLOWKICK, DUCK, LIMIT, NUM };
-const double kGrid[] = { 0.25, 0.5, 1.0, 0.0 };
-const double kMinLen[] = { 0.25, 0.5, 1.0, 2.0 };
+const double kGrid[] = { 0.0, 0.25, 0.5, 1.0, 4.0 };
 const int kMinor[7] = { 0, 2, 3, 5, 7, 8, 10 }, kMajor[7] = { 0, 2, 4, 5, 7, 9, 11 };
+const char* kNames[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
 enum Type808 { CLEAN, HARD, MEMPHIS, LONGSLIDE };
 enum Groove { TRAP, DRILL, MEMPHIS_G, RNB };
+constexpr int kBassLo = 33, kBassHi = 64, kNB = kBassHi - kBassLo + 1;   // A1 .. E4 candidates
+constexpr int kPlayOffset = 24;   // exported C5 (FL) = MIDI 60 plays the built-in 808 at C3 (MIDI 36)
 
-struct Frame { double t; std::array<float, 12> bass, chroma; float bassE, energy, onset; };
-struct Note { double start, len; int pitch; float vel = 0.85f; bool slide = false; };  // beats, MIDI
-struct Edit { int shift = 0; double beatShift = 0; bool deleted = false; };
+struct Frame { double t; std::array<float, kNB> bassS, bassF; std::array<float, 12> chroma; float mid; };
+struct Note { double start, len; int pitch; float vel = 0.85f; bool slide = false; bool check = false; float conf = 1.0f; std::string chord; };
 
 //------------------------------------------------------------------------------
 // 808 voice
@@ -72,7 +78,6 @@ struct Bass808
         ph += f / sr; if (ph >= 1) ph -= 1;
         subPh += dsp::mtof (semi) / sr; if (subPh >= 1) subPh -= 1;
 
-        // envelope: fast attack, long exponential decay, short release
         float dec = decaySec * (type == MEMPHIS ? 0.55f : type == LONGSLIDE ? 1.6f : 1.0f);
         if (gate && attacking)
         {
@@ -91,7 +96,7 @@ struct Bass808
             {
                 const float g = 2.0f + drive * 14.0f;
                 y = (std::tanh (x * g + 0.25f) - std::tanh (0.25f)) / std::tanh (g);
-                lpz += (y - lpz) * 0.35f;                     // tame the fizz
+                lpz += (y - lpz) * 0.35f;
                 y = lpz * 1.15f;
                 break;
             }
@@ -107,11 +112,9 @@ struct Bass808
                 y = std::tanh (x * g) / std::tanh (g);
             }
         }
-        // sub layer: clean sine at the note's pitch keeps the low end solid under distortion
         const float s = (float) std::sin (dsp::TWO_PI * subPh);
         y = y * (1.0f - 0.45f * sub) + s * sub * 0.8f;
 
-        // attack click so the 808 cuts through on small speakers
         float c = 0;
         if (clickEnv > 0.001f)
         {
@@ -123,7 +126,6 @@ struct Bass808
     }
 };
 
-// Peak limiter (instant attack, smooth release) for the final mix.
 struct Limiter
 {
     float gain = 1.0f, rel = 0.0005f, ceiling = 0.93f;
@@ -137,8 +139,25 @@ struct Limiter
     }
 };
 
+// Best major/minor triad for a 12-bin chroma (+ a little weight on the bass note).
+std::string chordName (const std::array<float, 12>& chroma, int bassPc)
+{
+    float mean = 0; for (float v : chroma) mean += v; mean /= 12.0f;
+    float best = -1e9f; int root = 0; bool minor = false;
+    for (int r = 0; r < 12; ++r)
+    {
+        auto c = [&] (int iv) { return chroma[(size_t) ((r + iv) % 12)] - mean; };
+        float others = 0; for (int iv : { 1, 2, 5, 6, 8, 9, 10, 11 }) others += c (iv);
+        const float bonus = r == bassPc ? 0.12f * (std::fabs (mean) + 1e-3f) * 12.0f : 0.0f;
+        const float maj = c (0) + c (4) + c (7) - 0.25f * others + bonus, mnr = c (0) + c (3) + c (7) - 0.25f * others + bonus;
+        if (maj > best) { best = maj; root = r; minor = false; }
+        if (mnr > best) { best = mnr; root = r; minor = true; }
+    }
+    return std::string (kNames[root]) + (minor ? "m" : "");
+}
+
 //------------------------------------------------------------------------------
-class ScoutEngine : public Engine
+class ScoutEngine : public Engine, public ScoutApi
 {
 public:
     ScoutEngine() { const auto& ps = getPluginDef().params; for (size_t i = 0; i < ps.size() && i < (size_t) NUM; ++i) uiParams[i].store (ps[i].def); }
@@ -152,8 +171,8 @@ public:
 
     ~ScoutEngine() override { if (worker.joinable()) worker.join(); }
 
-    // The sample plays right away; the note analysis runs on a background thread so the
-    // plugin window never freezes, even on long files. (Analysis covers the first 4 minutes.)
+    // The sample plays right away; the analysis runs on a background thread so the window
+    // never freezes, even on long files. (Analysis covers the first 4 minutes.)
     void loadSample (std::vector<float> L, std::vector<float> R, double rate) override
     {
         std::vector<float> mono (std::min (L.size(), (size_t) (rate * 240.0)));
@@ -163,36 +182,35 @@ public:
         if (worker.joinable()) worker.join();
         {
             std::lock_guard<std::mutex> g (m);
-            frames.clear(); baseNotes.clear(); finalNotes.clear(); edits.clear(); analysing = true; vis[0].store (1.0f); publishLocked();
+            frames.clear(); baseNotes.clear(); finalNotes.clear(); detectedNotes.clear(); undoStack.clear();
+            analysing = true; vis[0].store (1.0f); hasSample = true; sampleSeconds = secs; loopBpm = findLoopBpm (secs); publishLocked();
         }
         const int ticket = ++loadTicket;
-        auto job = [this, ticket, secs, rate, mono = std::move (mono)]() mutable
+        auto job = [this, ticket, rate, mono = std::move (mono)]() mutable
         {
             Analysis a = analyse (std::move (mono), rate);
             std::lock_guard<std::mutex> g (m);
             if (ticket != loadTicket.load()) return;
             frames = std::move (a.frames); detectedKey = a.key; detectedMinor = a.minor; kickTimes = std::move (a.kicks); onsetTimes = std::move (a.onsets);
-            sampleSeconds = secs;
-            edits.clear(); lastHash = 0; baseNotes.clear(); analysing = false; vis[0].store (0.0f); redetectLocked();
+            derivedLp = -1.0f; lastHash = 0; baseNotes.clear(); analysing = false; vis[0].store (0.0f);
+            redetectLocked();
         };
         if (synchronousLoads) job();
         else worker = std::thread (std::move (job));
     }
     static inline bool synchronousLoads = false;   // tests
-    bool isAnalysing() const { return analysing.load(); }
     bool getWaveOverview (std::vector<float>& peaks, int& numSlices) const override
     { numSlices = 0; return holder.read ([&] (const dsp::SampleData& s) { peaks = s.peaks; }); }
 
+    // Generic interface (seconds) - kept for the suite's tests.
     bool getNotes (std::vector<NoteInfo>& out) const override
     {
         std::lock_guard<std::mutex> g (m);
         const_cast<ScoutEngine*> (this)->redetectLocked();
         const double spb = 60.0 / bpmUsed;
-        for (size_t i = 0; i < baseNotes.size(); ++i)
+        for (const auto& n : baseNotes)
         {
-            const auto& n = baseNotes[i]; const auto& e = edits[i];
-            NoteInfo ni; ni.start = n.start * spb; ni.length = e.deleted ? 0.0001 : n.len * spb; ni.pitch = (float) n.pitch;
-            ni.shift = (float) e.shift; ni.timeShift = e.beatShift * spb;
+            NoteInfo ni; ni.start = n.start * spb; ni.length = n.len * spb; ni.pitch = (float) n.pitch;
             out.push_back (ni);
         }
         return true;
@@ -200,13 +218,13 @@ public:
     void setNoteEdit (int index, float shift, double timeShift) override
     {
         std::lock_guard<std::mutex> g (m);
-        if (index < 0 || index >= (int) edits.size()) return;
-        edits[(size_t) index].shift = (int) std::lround (shift);
-        edits[(size_t) index].beatShift = timeShift / (60.0 / bpmUsed);
-        edits[(size_t) index].deleted = false;
-        publishLocked();
+        if (index < 0 || index >= (int) baseNotes.size()) return;
+        pushUndoLocked();
+        auto& n = baseNotes[(size_t) index];
+        n.pitch += (int) std::lround (shift); n.start = std::max (0.0, n.start + timeShift / (60.0 / bpmUsed)); n.check = false;
+        custom = true; publishLocked();
     }
-    double getPlayPosition() const override { return playPos.load(); }
+    double getPlayPosition() const override { const double b = playBeat.load(); return b < 0 ? -1.0 : b * 60.0 / std::max (1.0, bpmUsedAudio.load()); }
     bool getMidiExport (std::vector<MidiNoteOut>& out) const override
     {
         std::lock_guard<std::mutex> g (m);
@@ -225,10 +243,113 @@ public:
     void triggerAction (int a) override
     {
         std::lock_guard<std::mutex> g (m);
-        if (a == 0) rerollLocked();                                                        // REROLL
-        else if (a == 1) { baseNotes = detectedNotes; rolls = 0; edits.assign (baseNotes.size(), {}); publishLocked(); } // ORIGINAL
+        if (detectedNotes.empty()) return;
+        pushUndoLocked();
+        if (a == 0) rerollLocked();                                                       // REROLL
+        else if (a == 1) { baseNotes = detectedNotes; rolls = 0; custom = false; publishLocked(); } // ORIGINAL
     }
 
+    //-------------------------------------------------------------------------------------------
+    // ScoutApi
+    bool getScout (std::vector<ScoutNote>& notes, std::vector<ScoutChord>& chords, ScoutInfo& info) const override
+    {
+        std::lock_guard<std::mutex> g (m);
+        const_cast<ScoutEngine*> (this)->redetectLocked();
+        notes.clear(); chords.clear();
+        int check = 0;
+        for (const auto& n : baseNotes)
+        {
+            ScoutNote s; s.start = n.start; s.len = n.len; s.pitch = n.pitch; s.vel = n.vel; s.slide = n.slide; s.check = n.check;
+            if (n.check) ++check;
+            notes.push_back (s);
+        }
+        for (const auto& n : detectedNotes)
+        {
+            if (! chords.empty() && chords.back().name == n.chord && n.start - chords.back().end < 0.01) { chords.back().end = n.start + n.len; continue; }
+            chords.push_back ({ n.start, n.start + n.len, n.chord });
+        }
+        info.analysing = analysing.load();
+        info.hasSample = hasSample;
+        info.keyName = std::string (kNames[keyPcUsed]) + (minorUsed ? " minor" : " major");
+        info.keyAuto = (int) (up (KEY) + 0.5f) == 0;
+        info.bpm = bpmUsed;
+        info.tempoSource = tempoSource;
+        info.lengthBeats = sampleSeconds / (60.0 / bpmUsed);
+        info.toCheck = check;
+        info.canUndo = ! undoStack.empty();
+        info.previewing = previewOn.load();
+        info.playBeat = playBeat.load();
+        return true;
+    }
+    void beginEdit() override { std::lock_guard<std::mutex> g (m); pushUndoLocked(); }
+    void setNote (int index, const ScoutNote& s) override
+    {
+        std::lock_guard<std::mutex> g (m);
+        if (index < 0 || index >= (int) baseNotes.size()) return;
+        auto& n = baseNotes[(size_t) index];
+        n.start = std::max (0.0, s.start); n.len = std::max (1.0 / 32.0, s.len); n.pitch = std::clamp (s.pitch, 0, 127);
+        n.vel = s.vel; n.slide = s.slide; n.check = false;
+        custom = true; publishLocked();
+    }
+    int addNote (const ScoutNote& s) override
+    {
+        std::lock_guard<std::mutex> g (m);
+        Note n; n.start = std::max (0.0, s.start); n.len = std::max (1.0 / 32.0, s.len); n.pitch = std::clamp (s.pitch, 0, 127); n.vel = s.vel;
+        baseNotes.push_back (n);
+        custom = true; publishLocked();
+        return (int) baseNotes.size() - 1;
+    }
+    void removeNote (int index) override
+    {
+        std::lock_guard<std::mutex> g (m);
+        if (index < 0 || index >= (int) baseNotes.size()) return;
+        baseNotes.erase (baseNotes.begin() + index);
+        custom = true; publishLocked();
+    }
+    void undo() override
+    {
+        std::lock_guard<std::mutex> g (m);
+        if (undoStack.empty()) return;
+        baseNotes = undoStack.back(); undoStack.pop_back();
+        custom = true; publishLocked();
+    }
+    void setFileBpm (double b) override { std::lock_guard<std::mutex> g (m); fileBpm = b; }
+    void setPreview (bool on) override { previewOn.store (on); }
+
+    //-------------------------------------------------------------------------------------------
+    // Saved with the project: file tempo + any edited / rerolled notes.
+    std::string getExtraState() const override
+    {
+        std::lock_guard<std::mutex> g (m);
+        std::ostringstream o;
+        o << "scout3 " << fileBpm << " " << (custom ? (int) baseNotes.size() : 0);
+        if (custom)
+            for (const auto& n : baseNotes)
+                o << " " << n.start << " " << n.len << " " << n.pitch << " " << n.vel << " " << (n.slide ? 1 : 0);
+        return o.str();
+    }
+    void setExtraState (const std::string& s) override
+    {
+        std::istringstream in (s);
+        std::string tag; int count = 0; double fb = 0;
+        if (! (in >> tag) || tag != "scout3") return;
+        in >> fb >> count;
+        std::vector<Note> notes;
+        for (int i = 0; i < count && in; ++i)
+        {
+            Note n; int sl = 0;
+            in >> n.start >> n.len >> n.pitch >> n.vel >> sl;
+            n.slide = sl != 0;
+            if (in) notes.push_back (n);
+        }
+        std::lock_guard<std::mutex> g (m);
+        fileBpm = fb;
+        if (notes.empty()) return;
+        pending = notes; hasPending = true;
+        if (! frames.empty()) { lastHash = 0; redetectLocked(); }
+    }
+
+    //-------------------------------------------------------------------------------------------
     void process (float* L, float* R, int n, const float* p, const MidiEvent* ev, int nev, const Transport& t) override
     {
         for (int i = 0; i < NUM; ++i) uiParams[(size_t) i].store (p[i]);
@@ -241,9 +362,16 @@ public:
         const float glideSec = pv (p, GLIDE) * 0.25f, sub = pv (p, SUB), click = pv (p, CLICK);
         const float sLvl = pv (p, SAMPLE_LVL), bLvl = pv (p, BASS_LVL), duck = pv (p, DUCK);
         const bool limit = pbool (p, LIMIT);
-        const double bpm = pint (p, TEMPO_SRC) == 0 ? t.bpm : pv (p, BPM);
-        const double beatsPerSample = bpm / 60.0 / sr;
-        const double sampleBpm = bpm;
+        const double sampleBpm = std::max (1.0, bpmUsedAudio.load());
+
+        // the DAW's transport drives playback; PREVIEW runs our own clock when the DAW is stopped
+        const bool host = t.playing && t.hasPpq;
+        const bool prev = ! host && previewOn.load();
+        const bool run = (host || prev) && ! playNotes.empty() && loopBeats > 0;
+        const double beat0 = host ? t.ppq : previewBeat;
+        const double beatsPerSample = (host ? std::max (1.0, t.bpm) : sampleBpm) / 60.0 / sr;
+        if (prev) previewBeat = std::fmod (previewBeat + n * beatsPerSample, std::max (1.0, loopBeats));
+        else previewBeat = 0.0;
 
         runBlock (n, ev, nev,
             [&] (const MidiEvent& e)
@@ -252,7 +380,7 @@ public:
                 if (e.type == MidiEvent::NoteOn)
                 {
                     const bool held = keyNote >= 0;
-                    keys[0].trigger (e.note, std::max (0.3f, e.value), held || glideSec > 0.001f ? held : false);
+                    keys[0].trigger (e.note - kPlayOffset, std::max (0.3f, e.value), held);
                     keyNote = e.note;
                 }
                 else if (e.type == MidiEvent::NoteOff && e.note == keyNote) { keys[0].release(); keyNote = -1; }
@@ -262,14 +390,13 @@ public:
                 for (int i = start; i < start + count; ++i)
                 {
                     float l = 0, r = 0;
-                    if (t.playing && t.hasPpq && ! playNotes.empty() && loopBeats > 0)
+                    if (run)
                     {
-                        const double beat = std::fmod (t.ppq + i * beatsPerSample, loopBeats);
+                        const double beat = std::fmod (beat0 + i * beatsPerSample, loopBeats);
                         const long long step = (long long) std::floor (beat * 64.0);
                         if (step != lastStep)
                         {
                             lastStep = step;
-                            // the sounding note is the latest one that covers this step
                             int act = -1;
                             for (int k = 0; k < (int) playNotes.size(); ++k)
                             {
@@ -282,18 +409,17 @@ public:
                                 if (act >= 0)
                                 {
                                     const auto& nt = playNotes[(size_t) act];
-                                    const bool slide = (nt.slide || glideSec > 0.001f) && playing >= 0;
-                                    bass.trigger (nt.pitch, nt.vel, slide && nt.slide);
-                                    if (! nt.slide && glideSec > 0.001f && playing >= 0) bass.targetSemi = nt.pitch;
+                                    bass.trigger (nt.pitch - kPlayOffset, nt.vel, nt.slide && playing >= 0);
+                                    if (! nt.slide && glideSec > 0.001f && playing >= 0) bass.targetSemi = nt.pitch - kPlayOffset;
                                 }
                                 else bass.release();
                                 playing = act;
                             }
                         }
-                        playPos = beat * 60.0 / std::max (1.0, bpmUsedAudio.load());
+                        playBeat = beat;
                         if (s && s->length() > 1)
                         {
-                            const double pos = beat * 60.0 / std::max (1.0, sampleBpm) * sr;
+                            const double pos = beat * 60.0 / sampleBpm * sr;
                             if (pos < s->length() - 1)
                             {
                                 const int i0 = (int) pos; const float fr = (float) (pos - i0);
@@ -302,12 +428,11 @@ public:
                             }
                         }
                     }
-                    else if (lastStep != -1) { lastStep = -1; bass.release(); playing = -1; playPos = -1.0; }
+                    else if (lastStep != -1) { lastStep = -1; bass.release(); playing = -1; playBeat = -1.0; }
 
                     float e1 = 0, e2 = 0;
                     const float b = (bass.next (type, decay, punch, drive, glideSec, sub, click, e1)
                                    + keys[0].next (type, decay, punch, drive, glideSec, sub, click, e2)) * bLvl * 0.75f;
-                    // duck the sample under the 808
                     const float target = std::min (1.0f, std::max (e1, e2));
                     duckEnv += (target - duckEnv) * (target > duckEnv ? duckAtk : duckRel);
                     const float dg = 1.0f - duck * 0.75f * duckEnv;
@@ -321,8 +446,21 @@ public:
 
 private:
     //-------------------------------------------------------------------------------------------
-    // Analysis (message thread)
+    // Analysis (background thread)
     struct Analysis { std::vector<Frame> frames; int key = 9; bool minor = true; std::vector<double> kicks, onsets; };
+
+    // A loop that is a whole number of bars long gives its own tempo (85-170 BPM).
+    static double findLoopBpm (double secs)
+    {
+        if (secs < 1.0) return 0.0;
+        for (int bars = 1; bars <= 64; bars *= 2)
+        {
+            const double b = 240.0 * bars / secs;
+            if (b > 85.0 && b <= 170.0)
+                return std::fabs (b - std::round (b)) < 0.06 ? std::round (b) : 0.0;
+        }
+        return 0.0;
+    }
 
     static Analysis analyse (std::vector<float> x, double rate)
     {
@@ -343,8 +481,7 @@ private:
             for (int k = 0; k < K; ++k) mag[(size_t) f * K + k] = std::abs (buf[(size_t) k]);
         }
 
-        // Harmonic / percussive split: sustained tones survive a median across time,
-        // drum hits survive a median across frequency. Keep the harmonic part.
+        // Harmonic / percussive split: keep the sustained (harmonic) part for pitch.
         const int tw = 6, fw = 8;
         std::vector<float> H ((size_t) count * K), Pm ((size_t) count * K), tmp;
         for (int k = 0; k < K; ++k)
@@ -372,7 +509,6 @@ private:
             H[i] = mag[i] * mask;
             gmax = std::max (gmax, H[i]);
         }
-        // log-compressed harmonic spectrum
         std::vector<float> X (H.size());
         for (size_t i = 0; i < H.size(); ++i) X[i] = std::log1p (100.0f * H[i] / gmax);
 
@@ -384,14 +520,14 @@ private:
             const float* row = &X[(size_t) f * K];
             auto at = [&] (double fq) { const int b = bin (fq); if (b < 1 || b >= K - 1) return 0.0f; return std::max ({ row[b - 1], row[b], row[b + 1] }); };
             Frame fm {}; fm.t = (f * hop + N * 0.5) / rate;
-            // bass: fundamental must be present; harmonics add confidence (A1..A3)
-            for (int mm = 33; mm <= 57; ++mm)
+            // bass candidates: fundamental must be present; harmonics add confidence
+            for (int mm = kBassLo; mm <= kBassHi; ++mm)
             {
                 const double f0 = dsp::mtof (mm);
                 const float v = at (f0) + 0.5f * at (2 * f0) + 0.33f * at (3 * f0) - 0.4f * at (f0 * 0.5);
-                auto& slot = fm.bass[(size_t) (mm % 12)];
-                slot = std::max (slot, std::max (0.0f, v));
-                fm.bassE += at (f0);
+                fm.bassS[(size_t) (mm - kBassLo)] = std::max (0.0f, v);
+                fm.bassF[(size_t) (mm - kBassLo)] = at (f0);
+                if (mm <= 57) keyChroma[(size_t) (mm % 12)] += 0.5 * std::max (0.0f, v) / 25.0;
             }
             // chroma from the mid range (chords / melody)
             for (int mm = 48; mm <= 84; ++mm)
@@ -400,16 +536,11 @@ private:
                 const float v = at (f0) + 0.4f * at (2 * f0) + 0.2f * at (3 * f0);
                 fm.chroma[(size_t) (mm % 12)] += v;
                 keyChroma[(size_t) (mm % 12)] += v;
-                fm.energy += at (f0);
+                fm.mid += at (f0);
             }
-            for (int mm = 33; mm <= 57; ++mm) keyChroma[(size_t) (mm % 12)] += 0.5 * fm.bass[(size_t) (mm % 12)] / 25.0;
-            fm.energy += fm.bassE;
             for (int k = kb0; k <= kb1 && k < K; ++k) lowPerc[(size_t) f] += Pm[(size_t) f * K + k];
             out.frames.push_back (fm);
         }
-        // bass onsets (for "every bass hit")
-        for (int f = 1; f < count; ++f)
-            out.frames[(size_t) f].onset = std::max (0.0f, out.frames[(size_t) f].bassE - out.frames[(size_t) f - 1].bassE);
         // kicks: peaks in the low percussive band
         {
             float mx = 1e-9f; for (float v : lowPerc) mx = std::max (mx, v);
@@ -461,52 +592,70 @@ private:
     }
 
     float up (int i) const { return uiParams[(size_t) i].load(); }
+    int upi (int i) const { return (int) std::lround (uiParams[(size_t) i].load()); }
 
-    // Viterbi over 12 pitch classes + silence. Returns a state per frame (12 = silence).
-    std::vector<int> trackLocked (bool chords, float sens, bool lock, int keyPc, const int* sc) const
+    // Per-frame bass evidence limited to the LOW-PASS band (re-done only when that knob moves).
+    void deriveLocked (float lowpass)
+    {
+        if (std::fabs (lowpass - derivedLp) < 0.5f && dBass.size() == frames.size()) return;
+        derivedLp = lowpass;
+        const size_t F = frames.size();
+        dBass.assign (F, {}); dBassE.assign (F, 0.0f); dOnset.assign (F, 0.0f);
+        for (size_t i = 0; i < F; ++i)
+            for (int mm = kBassLo; mm <= kBassHi; ++mm)
+            {
+                if (mm > kBassLo + 2 && dsp::mtof (mm) > lowpass) break;     // always keep the lowest few
+                auto& slot = dBass[i][(size_t) (mm % 12)];
+                slot = std::max (slot, frames[i].bassS[(size_t) (mm - kBassLo)]);
+                dBassE[i] += frames[i].bassF[(size_t) (mm - kBassLo)];
+            }
+        for (size_t i = 1; i < F; ++i) dOnset[i] = std::max (0.0f, dBassE[i] - dBassE[i - 1]);
+    }
+
+    // Viterbi over 12 pitch classes + silence. Returns a state per frame (12 = silence);
+    // agree[i] says whether that frame's own evidence picked the same note.
+    std::vector<int> trackLocked (bool chords, float sens, bool lock, int keyPc, const int* sc, std::vector<char>& agree) const
     {
         const size_t F = frames.size();
         std::vector<int> path (F, 12);
+        agree.assign (F, 1);
         if (F == 0) return path;
         float maxBass = 1e-9f, maxE = 1e-9f;
-        for (auto& f : frames) { maxBass = std::max (maxBass, f.bassE); maxE = std::max (maxE, f.energy); }
+        for (size_t i = 0; i < F; ++i) { maxBass = std::max (maxBass, dBassE[i]); maxE = std::max (maxE, frames[i].mid + dBassE[i]); }
         auto inKey = [&] (int pc) { const int r = ((pc - keyPc) % 12 + 12) % 12; for (int i = 0; i < 7; ++i) if (sc[i] == r) return true; return false; };
 
         std::vector<std::array<float, 13>> em (F);
         for (size_t i = 0; i < F; ++i)
         {
             const auto& f = frames[i];
-            float bmax = 1e-9f; for (float v : f.bass) bmax = std::max (bmax, v);
-            // is there really a bass part here? judged against this sample's loudest bass AND
-            // against the mid-range in the same frame (a sample with no bass gets ~0)
-            const float mid = std::max (1e-6f, f.energy - f.bassE);
-            const float global = dsp::clampf (f.bassE / (0.3f * maxBass), 0.0f, 1.0f);
-            const float presence = chords ? std::min (global, dsp::clampf ((f.bassE / mid - 0.08f) / 0.25f, 0.0f, 1.0f)) : global;
-            // chord template score (major / minor triad on each root)
+            const auto& bass = dBass[i];
+            const float bassE = dBassE[i], energy = f.mid + bassE;
+            float bmax = 1e-9f; for (float v : bass) bmax = std::max (bmax, v);
+            const float mid = std::max (1e-6f, f.mid);
+            const float global = dsp::clampf (bassE / (0.3f * maxBass), 0.0f, 1.0f);
+            const float presence = chords ? std::min (global, dsp::clampf ((bassE / mid - 0.08f) / 0.25f, 0.0f, 1.0f)) : global;
             std::array<float, 12> ch {};
             float cmean = 0; for (float v : f.chroma) cmean += v; cmean /= 12.0f;
             float cmax = -1e9f, cmin = 1e9f;
             for (int r = 0; r < 12; ++r)
             {
                 auto c = [&] (int iv) { return f.chroma[(size_t) ((r + iv) % 12)] - cmean; };
-                // equal-weight triad templates; notes outside the chord count against it
                 const float maj = c (0) + c (4) + c (7), mnr = c (0) + c (3) + c (7);
                 float others = 0; for (int iv : { 1, 2, 5, 6, 8, 9, 10, 11 }) others += c (iv);
                 ch[(size_t) r] = std::max (maj, mnr) - 0.25f * others + 0.15f * c (0);
                 cmax = std::max (cmax, ch[(size_t) r]); cmin = std::min (cmin, ch[(size_t) r]);
             }
-            const float silence = 1.0f - dsp::clampf (f.energy / ((0.10f - sens * 0.08f) * maxE), 0.0f, 1.0f);
+            const float silence = 1.0f - dsp::clampf (energy / ((0.10f - sens * 0.08f) * maxE), 0.0f, 1.0f);
             for (int r = 0; r < 12; ++r)
             {
-                const float b = f.bass[(size_t) r] / bmax * presence;
+                const float b = bass[(size_t) r] / bmax * presence;
                 const float c = (ch[(size_t) r] - cmin) / std::max (1e-6f, cmax - cmin);
                 float s = chords ? (1.3f * b + (1.15f - 0.6f * presence) * c) : (1.5f * b + 0.05f * c);
-                if (lock && ! inKey (r)) s -= 0.6f;
+                if (lock && ! inKey (r)) s -= 0.35f;
                 em[i][(size_t) r] = s * (1.0f - silence);
             }
             em[i][12] = silence * 1.6f;
         }
-        // switching penalty in "frames of evidence"; chords stay put, bass hits move fast
         const float lambda = (chords ? 4.5f : 0.8f) * (1.4f - 0.8f * sens);   // frames are 23 ms
         std::vector<std::array<int, 13>> back (F);
         std::array<float, 13> score = em[0], next {};
@@ -524,45 +673,78 @@ private:
         }
         int s = 0; for (int k = 1; k < 13; ++k) if (score[(size_t) k] > score[(size_t) s]) s = k;
         for (size_t i = F; i-- > 0;) { path[i] = s; s = back[i][(size_t) s]; }
+        // does each frame on its own agree with the smoothed choice? (clear runner-up = no)
+        for (size_t i = 0; i < F; ++i)
+        {
+            const int st = path[i]; if (st == 12) continue;
+            float other = -1e9f; for (int r = 0; r < 12; ++r) if (r != st) other = std::max (other, em[i][(size_t) r]);
+            agree[i] = em[i][(size_t) st] >= other * 0.97f ? 1 : 0;
+        }
         return path;
+    }
+
+    void pushUndoLocked()
+    {
+        undoStack.push_back (baseNotes);
+        if (undoStack.size() > 40) undoStack.erase (undoStack.begin());
+    }
+
+    // Fold a pitch class into the 808 range, then move it by the octave setting.
+    int placePitch (int pc) const
+    {
+        const int lo = upi (RANGE_LO), hi = std::max (lo, upi (RANGE_HI));
+        int p = lo + ((pc - lo) % 12 + 12) % 12;
+        if (p > hi && p - 12 >= lo - 11) p -= 12;
+        return std::clamp (p + 12 * upi (OCTAVE), 0, 127);
     }
 
     // m held
     void redetectLocked()
     {
         if (frames.empty()) return;
-        double h = hostBpm.load() * 7.0;
-        for (int i : { TEMPO_SRC, BPM, KEY, SCALE, STYLE, GRID, OCTAVE, SENS, MINLEN, LOCK }) h = h * 1.618 + up (i) * (i + 3);
-        if (h == lastHash && ! baseNotes.empty()) return;
-        lastHash = h;
+        const int tempoMode = std::clamp (upi (TEMPO_SRC), 0, 2);
+        // effective tempo of the sample
+        double bpm; std::string src;
+        if (tempoMode == 2) { bpm = up (BPM); src = "SET"; }
+        else if (tempoMode == 0 && fileBpm > 0) { bpm = fileBpm; src = "FILE"; }
+        else if (tempoMode == 0 && loopBpm > 0) { bpm = loopBpm; src = "LOOP"; }
+        else { bpm = hostBpm.load(); src = "SONG"; }
+        bpm = std::clamp (bpm, 40.0, 300.0);
 
-        const double bpm = (int) (up (TEMPO_SRC) + 0.5f) == 0 ? std::max (40.0, hostBpm.load()) : std::max (40.0f, up (BPM));
+        double h = bpm * 7.0 + 0.5;
+        for (int i : { TEMPO_SRC, BPM, KEY, SCALE, STYLE, GRID, OCTAVE, SENS, MINLEN, LOCK, LOWPASS, RANGE_LO, RANGE_HI }) h = h * 1.618 + up (i) * (i + 3);
+        if (h == lastHash && ! detectedNotes.empty()) return;
+        lastHash = h;
+        tempoSource = src;
+
         const double spb = 60.0 / bpm;
         const float sens = up (SENS);
-        const double grid = kGrid[std::clamp ((int) (up (GRID) + 0.5f), 0, 3)], minLen = kMinLen[std::clamp ((int) (up (MINLEN) + 0.5f), 0, 3)];
-        const bool chords = (int) (up (STYLE) + 0.5f) == 0, lock = up (LOCK) > 0.5f;
-        const int keySel = (int) (up (KEY) + 0.5f);
+        const double grid = kGrid[std::clamp (upi (GRID), 0, 4)];
+        const double minLen = std::max (0.0f, up (MINLEN)) / 1000.0 / spb;     // ms -> beats
+        const bool chords = upi (STYLE) == 0, lock = up (LOCK) > 0.5f;
+        const int keySel = upi (KEY);
         const int keyPc = keySel == 0 ? detectedKey : keySel - 1;
-        const bool minor = keySel == 0 ? detectedMinor : (int) (up (SCALE) + 0.5f) == 0;
+        const bool minor = keySel == 0 ? detectedMinor : upi (SCALE) == 0;
         const int* sc = minor ? kMinor : kMajor;
 
-        const auto path = trackLocked (chords, sens, lock, keyPc, sc);
-        // segments from the path; in "every bass hit" mode also split at bass onsets
-        float maxOn = 1e-9f; for (auto& f : frames) maxOn = std::max (maxOn, f.onset);
-        struct Raw { int pc; double s, e; };
+        deriveLocked (up (LOWPASS));
+        std::vector<char> agree;
+        const auto path = trackLocked (chords, sens, lock, keyPc, sc, agree);
+        float maxOn = 1e-9f; for (float o : dOnset) maxOn = std::max (maxOn, o);
+        struct Raw { int pc; double s, e; size_t f0, f1; };
         std::vector<Raw> raw;
-        int cur = 12; double curS = 0;
+        int cur = 12; double curS = 0; size_t curF = 0;
         for (size_t i = 0; i < frames.size(); ++i)
         {
             const int st = path[i]; const double t = frames[i].t;
-            const bool hit = ! chords && frames[i].onset > (0.45f - 0.3f * sens) * maxOn && t - curS > spb * 0.2;
+            const bool hit = ! chords && dOnset[i] > (0.45f - 0.3f * sens) * maxOn && t - curS > spb * 0.2;
             if (st != cur || (hit && st != 12))
             {
-                if (cur != 12) raw.push_back ({ cur, curS, t });
-                cur = st; curS = t;
+                if (cur != 12) raw.push_back ({ cur, curS, t, curF, i });
+                cur = st; curS = t; curF = i;
             }
         }
-        if (cur != 12) raw.push_back ({ cur, curS, frames.back().t + 0.05 });
+        if (cur != 12) raw.push_back ({ cur, curS, frames.back().t + 0.05, curF, frames.size() });
 
         for (size_t i = 0; i < raw.size(); ++i)
         {
@@ -576,13 +758,21 @@ private:
             raw[i].s = bestT;
         }
 
-        const int base = 24 + 12 * (int) (up (OCTAVE) + 0.5f);
         std::vector<Note> outN;
         for (auto& rn : raw)
         {
             double s = rn.s / spb, e = rn.e / spb;
             if (grid > 0) { s = std::round (s / grid) * grid; e = std::max (s + grid, std::round (e / grid) * grid); }
-            Note nn; nn.start = std::max (0.0, s); nn.len = e - nn.start; nn.pitch = base + rn.pc;
+            Note nn; nn.start = std::max (0.0, s); nn.len = e - nn.start; nn.pitch = placePitch (rn.pc);
+            // confidence + chord name over the segment
+            int ag = 0, tot = 0; std::array<float, 12> chroma {};
+            for (size_t f = rn.f0; f < rn.f1 && f < frames.size(); ++f)
+            {
+                ++tot; ag += agree[f];
+                for (int k = 0; k < 12; ++k) chroma[(size_t) k] += frames[f].chroma[(size_t) k];
+            }
+            nn.conf = tot > 0 ? (float) ag / (float) tot : 0.0f;
+            nn.chord = chordName (chroma, rn.pc);
             outN.push_back (nn);
         }
         std::vector<Note> trimmed;
@@ -598,20 +788,28 @@ private:
         {
             if (! joined.empty() && joined.back().pitch == nn.pitch && nn.start - (joined.back().start + joined.back().len) < joinGap
                 && (chords || nn.start - (joined.back().start + joined.back().len) > 0.001))
-                joined.back().len = nn.start + nn.len - joined.back().start;
+            {
+                auto& j = joined.back();
+                const double newLen = nn.start + nn.len - j.start;
+                j.conf = (float) ((j.conf * j.len + nn.conf * nn.len) / std::max (1e-6, j.len + nn.len));
+                j.len = newLen;
+            }
             else joined.push_back (nn);
         }
-        // hold each note until the next one (808s ring through)
         const double holdGap = chords ? 1.01 : 0.51;
         for (size_t i = 0; i + 1 < joined.size(); ++i) if (joined[i + 1].start - (joined[i].start + joined[i].len) < holdGap) joined[i].len = joined[i + 1].start - joined[i].start;
-        // accents: downbeats a little harder
-        for (auto& nn : joined) nn.vel = std::fmod (nn.start, 4.0) < 1e-6 ? 1.0f : 0.85f;
+        for (auto& nn : joined)
+        {
+            nn.vel = std::fmod (nn.start, 4.0) < 1e-6 ? 1.0f : 0.85f;
+            nn.check = nn.conf < 0.6f;
+        }
 
-        detectedNotes = joined; keyPcUsed = keyPc; minorUsed = minor; octaveBase = base;
-        edits.assign (joined.size(), {});
-        baseNotes = joined; bpmUsed = bpm; rolls = 0;
+        if (custom && ! baseNotes.empty()) pushUndoLocked();
+        detectedNotes = joined; keyPcUsed = keyPc; minorUsed = minor;
+        baseNotes = joined; bpmUsed = bpm; rolls = 0; custom = false;
+        if (hasPending) { baseNotes = pending; pending.clear(); hasPending = false; custom = true; }
         kickBeats.clear(); for (double k : kickTimes) kickBeats.push_back (k / spb);
-        loopBeatsUi = std::max (4.0, std::ceil (sampleSeconds / spb / 4.0) * 4.0);
+        loopBeatsUi = std::max (4.0, std::ceil (sampleSeconds / spb / 4.0 - 0.01) * 4.0);
         publishLocked();
     }
 
@@ -621,7 +819,7 @@ private:
         if (detectedNotes.empty()) return;
         ++rolls;
         dsp::Rng rng ((uint32_t) (std::chrono::steady_clock::now().time_since_epoch().count() ^ (rolls * 2654435761u)));
-        const int groove = std::clamp ((int) (up (GROOVE) + 0.5f), 0, 3);
+        const int groove = std::clamp (upi (GROOVE), 0, 3);
         const bool followKick = up (FOLLOWKICK) > 0.5f && kickBeats.size() >= 2;
 
         static const std::vector<std::vector<double>> trap {
@@ -643,7 +841,6 @@ private:
             const int t = idx + steps, oct = (int) std::floor (t / 7.0);
             return pitch - rel + sc[((t % 7) + 7) % 7] + 12 * oct;
         };
-        // groove character
         float octP = 0.1f + rng.uni() * 0.2f, fifthP = rng.uni() * 0.2f, approachP = 0.2f + rng.uni() * 0.4f, rollP = rng.uni() * 0.3f, slideP = 0.4f;
         double noteLen = 0.5;
         if (groove == DRILL)     { slideP = 0.55f; octP = 0.25f; rollP *= 0.5f; noteLen = 0.75; }
@@ -665,7 +862,6 @@ private:
                         if (kb >= bar && kb < bar + 4.0) hits.push_back (kb - bar);
                     }
                     if (hits.empty() || hits.front() > 0.01) hits.insert (hits.begin(), 0.0);
-                    // fill a gap with a pattern hit now and then
                     const auto& rh = bank[(size_t) rng.range (0, (int) bank.size() - 1)];
                     for (double x : rh) if (rng.uni() < 0.25f) hits.push_back (x);
                     std::sort (hits.begin(), hits.end()); hits.erase (std::unique (hits.begin(), hits.end()), hits.end());
@@ -700,28 +896,23 @@ private:
         std::sort (out.begin(), out.end(), [] (const Note& a, const Note& b) { return a.start < b.start; });
         std::vector<Note> clean;
         for (auto& nn : out) { if (! clean.empty() && std::fabs (clean.back().start - nn.start) < 1e-6) clean.pop_back(); clean.push_back (nn); }
+        const int lo = upi (RANGE_LO) + 12 * upi (OCTAVE), hi = std::max (upi (RANGE_LO), upi (RANGE_HI)) + 12 * upi (OCTAVE);
         for (size_t i = 0; i < clean.size(); ++i)
         {
             const double gap = i + 1 < clean.size() ? clean[i + 1].start - clean[i].start : 2.0;
-            // ring until the next hit (up to 2 beats), but keep rolls short
             clean[i].len = clean[i].len < 0.2 ? clean[i].len : std::max (0.125, std::min (2.0, std::max (clean[i].len, gap)));
             if (i + 1 < clean.size()) clean[i].len = std::min (clean[i].len, gap);
-            clean[i].pitch = std::clamp (clean[i].pitch, octaveBase - 2, octaveBase + 23);
+            clean[i].pitch = std::clamp (clean[i].pitch, lo - 2, hi + 12);
         }
         baseNotes = clean;
-        edits.assign (baseNotes.size(), {});
+        custom = true;
         publishLocked();
     }
 
     void publishLocked()
     {
         finalNotes.clear();
-        for (size_t i = 0; i < baseNotes.size(); ++i)
-        {
-            if (edits[i].deleted) continue;
-            Note nn = baseNotes[i]; nn.pitch += edits[i].shift; nn.start = std::max (0.0, nn.start + edits[i].beatShift);
-            finalNotes.push_back (nn);
-        }
+        for (const auto& n : baseNotes) if (n.len > 1e-4) finalNotes.push_back (n);
         std::sort (finalNotes.begin(), finalNotes.end(), [] (const Note& a, const Note& b) { return a.start < b.start; });
         bpmUsedAudio = bpmUsed;
         dirty = true;
@@ -731,13 +922,19 @@ private:
     dsp::SampleHolder holder;
     mutable std::mutex m;
     std::vector<Frame> frames;
+    std::vector<std::array<float, 12>> dBass;
+    std::vector<float> dBassE, dOnset;
+    float derivedLp = -1.0f;
     std::vector<double> kickTimes, kickBeats, onsetTimes;
-    std::vector<Note> baseNotes, finalNotes, playNotes, detectedNotes;
-    int keyPcUsed = 9, octaveBase = 36, rolls = 0; bool minorUsed = true;
-    std::vector<Edit> edits;
+    std::vector<Note> baseNotes, finalNotes, playNotes, detectedNotes, pending;
+    std::vector<std::vector<Note>> undoStack;
+    bool hasPending = false, custom = false, hasSample = false;
+    int keyPcUsed = 9, rolls = 0; bool minorUsed = true;
     int detectedKey = 9; bool detectedMinor = true;
-    double sampleSeconds = 0, bpmUsed = 120, lastHash = 0, loopBeatsUi = 16, loopBeats = 16;
-    std::atomic<double> bpmUsedAudio { 120.0 }, playPos { -1.0 }, hostBpm { 120.0 };
+    double sampleSeconds = 0, bpmUsed = 120, lastHash = 0, loopBeatsUi = 16, loopBeats = 16, fileBpm = 0, loopBpm = 0, previewBeat = 0;
+    std::string tempoSource = "SONG";
+    std::atomic<double> bpmUsedAudio { 120.0 }, playBeat { -1.0 }, hostBpm { 120.0 };
+    std::atomic<bool> previewOn { false };
     std::array<std::atomic<float>, NUM> uiParams {};
     bool dirty = false;
     Bass808 bass;
@@ -758,23 +955,27 @@ PluginDef makeDef()
     d.tagline = "turn any melody into 808 MIDI";
     d.isSynth = true;
     d.acceptsFile = true;
-    d.dropHint = "Drag a melody or sample here (or click LOAD)";
-    d.accent = 0xffff4f7b; d.accent2 = 0xff8f7cff; d.background = 0xff1a1320;
+    d.dropHint = "Drag in a melody or sample (or click LOAD)";
+    d.accent = 0xfff0c766; d.accent2 = 0xffb9852a; d.background = 0xff121114;
     d.visual = Visual::NoteRoll;
     d.actions = { "REROLL", "ORIGINAL" };
     d.canExportMidi = true;
-    std::vector<std::string> keys { "Auto-detect" }; for (auto& k : dsp::keyNames()) keys.push_back (k);
+    std::vector<std::string> keys { "Auto-detect" }; for (auto* k : kNames) keys.push_back (k);
     d.params.resize (NUM);
-    d.params[TEMPO_SRC]  = choice ("temposrc", "Sample Tempo", { "Same as song", "Set manually" }, 0);
+    d.params[TEMPO_SRC]  = choice ("temposrc", "Sample Tempo", { "Auto (file name / loop)", "Same as song", "Set manually" }, 0);
     d.params[BPM]        = flt ("bpm", "Sample BPM", 40.0f, 240.0f, 140.0f, "bpm");
     d.params[KEY]        = choice ("key", "Key", keys, 0);
     d.params[SCALE]      = choice ("scale", "Scale", { "Minor", "Major" }, 0);
-    d.params[STYLE]      = choice ("style", "Note Style", { "Chord changes", "Every bass hit" }, 0);
-    d.params[GRID]       = choice ("grid", "Snap", { "1/16", "1/8", "1/4", "Off" }, 1);
-    d.params[OCTAVE]     = choice ("octave", "808 Octave", { "0 (deep)", "1 (classic)", "2 (punchy)" }, 1);
+    d.params[STYLE]      = choice ("style", "Export", { "Root Notes", "Bass Line" }, 0);
+    d.params[GRID]       = choice ("grid", "Quantize", { "Off", "1/16", "1/8", "1/4", "Bar" }, 2);
+    d.params[OCTAVE]     = integer ("octave", "Octave", -3, 3, 0);
     d.params[SENS]       = pct ("sens", "Sensitivity", 0.5f);
-    d.params[MINLEN]     = choice ("minlen", "Shortest Note", { "1/16", "1/8", "1/4", "1/2" }, 1);
+    d.params[MINLEN]     = flt ("minlen", "Min Length", 0.0f, 1000.0f, 200.0f, "ms");
     d.params[LOCK]       = toggle ("lock", "Lock To Key", true);
+    d.params[LOWPASS]    = flt ("lowpass", "Low-Pass", 80.0f, 500.0f, 225.0f, "Hz", 200.0f);
+    d.params[RANGE_LO]   = integer ("rangelo", "808 Range Low", 24, 96, 57);
+    d.params[RANGE_HI]   = integer ("rangehi", "808 Range High", 24, 96, 72);
+    d.params[NOTENAMES]  = choice ("notenames", "Note Names", { "FL Studio (C5)", "Standard (C4)", "Ableton (C3)" }, 0);
     d.params[SAMPLE_LVL] = pct ("samplelvl", "Sample Level", 0.6f);
     d.params[BASS_LVL]   = pct ("basslvl", "808 Level", 0.7f);
     d.params[DECAY]      = pct ("decay", "808 Decay", 0.3f);
@@ -792,8 +993,8 @@ PluginDef makeDef()
         { "Classic 808",     {} },
         { "Hard Trap 808",   { { "type", 1 }, { "punch", 0.8f }, { "drive", 0.55f }, { "decay", 0.45f }, { "click", 0.4f }, { "sub", 0.45f } } },
         { "Smooth Slides",   { { "type", 3 }, { "glide", 0.35f }, { "decay", 0.6f }, { "drive", 0.15f }, { "groove", 3 } } },
-        { "Every Bass Hit",  { { "style", 1 }, { "grid", 0 } } },
-        { "Deep Sub",        { { "octave", 0 }, { "drive", 0.05f }, { "punch", 0.3f }, { "sub", 0.7f }, { "click", 0.05f } } },
+        { "Bass Line",       { { "style", 1 }, { "grid", 1 }, { "minlen", 120.0f } } },
+        { "Deep Sub",        { { "octave", -1 }, { "drive", 0.05f }, { "punch", 0.3f }, { "sub", 0.7f }, { "click", 0.05f } } },
         { "Drill Slides",    { { "type", 1 }, { "groove", 1 }, { "glide", 0.3f }, { "drive", 0.45f }, { "decay", 0.55f } } },
         { "Memphis Bounce",  { { "type", 2 }, { "groove", 2 }, { "punch", 0.75f }, { "drive", 0.5f }, { "click", 0.35f } } },
     };
