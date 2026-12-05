@@ -1,7 +1,8 @@
 // 808 SCOUT v3 - "Black & Gold" editor, laid out around the 808 Finder workflow:
 //   header      LOAD + file name | logo | presets, REROLL, ORIGINAL
-//   info bar    key (+ lock), tempo (source, /2, x2), length, notes, to check, undo
+//   info bar    key (+ lock), tempo (source, /2, x2), length, notes, to check, genre, undo
 //   note roll   piano keys, chord names, big waveform, gold 808 notes you can edit
+//   808 ideas   six different 808 melodies for the song + NEW IDEAS
 //   panels      DETECT | QUANTIZE + 808 RANGE | OCTAVE + NOTE NAMES | DRAG MIDI
 //   sound strip 808 SOUND | MIX + REROLL
 // Plugged in through SuiteProcessor::createEditor() when SUITE_CUSTOM_EDITOR is defined.
@@ -15,7 +16,7 @@ namespace suite
 {
 namespace
 {
-constexpr int kW = 1180, kH = 820;
+constexpr int kW = 1180, kH = 884;
 const juce::Colour kGold (0xfff0c766), kGoldDim (0xff9b8a62), kGoldDark (0xff6f6448), kInk (0xfff4ead2),
                    kPanelTop (0xff1c1a1f), kPanelBot (0xff121114), kEdge (0xff2b2620), kWell (0xff0b0a0d),
                    kCheck (0xffffa53a);
@@ -465,6 +466,9 @@ public:
         half.onClick = [this] { scaleTempo (0.5); };
         dbl.onClick = [this] { scaleTempo (2.0); };
         addAndMakeVisible (half); addAndMakeVisible (dbl);
+        genreBtn.setTooltip ("Genre found in the sample (? = a best guess). It sets the style of the 808 ideas. Click to choose.");
+        genreBtn.onClick = [this] { genreMenu(); };
+        addAndMakeVisible (genreBtn);
         undo.setTooltip ("Undo the last note change (Ctrl+Z)");
         undo.onClick = [this] { if (onUndo) onUndo(); };
         addAndMakeVisible (undo);
@@ -477,19 +481,23 @@ public:
         keyBtn.setButtonText (i.hasSample ? juce::String (i.keyName) + (i.keyAuto ? "" : " *") : juce::String ("--"));
         if (! tempo.isBeingEdited()) tempo.setText (juce::String (i.bpm, std::abs (i.bpm - std::round (i.bpm)) < 0.01 ? 0 : 1), juce::dontSendNotification);
         srcBtn.setButtonText (juce::String (i.tempoSource));
+        genreBtn.setButtonText (! i.hasSample ? juce::String ("--")
+                                : i.styleAuto ? juce::String (i.genre) + (i.genreSure ? "" : "?")
+                                              : juce::String (i.style) + " *");
         undo.setEnabled (i.canUndo);
         repaint();
     }
     void resized() override
     {
         const int h = getHeight(), y = 5, bh = h - 10;
-        keyBtn.setBounds (52, y, 132, bh);
-        lock.setBounds (192, y, 92, bh);
-        tempo.setBounds (362, y, 54, bh);
-        srcBtn.setBounds (418, y + 2, 52, bh - 4);
-        half.setBounds (474, y + 2, 34, bh - 4);
-        dbl.setBounds (510, y + 2, 34, bh - 4);
-        undo.setBounds (getWidth() - 92, y, 80, bh);
+        keyBtn.setBounds (50, y, 132, bh);
+        lock.setBounds (188, y, 84, bh);
+        tempo.setBounds (338, y, 52, bh);
+        srcBtn.setBounds (392, y + 2, 58, bh - 4);
+        half.setBounds (454, y + 2, 32, bh - 4);
+        dbl.setBounds (488, y + 2, 32, bh - 4);
+        genreBtn.setBounds (906, y, 146, bh);
+        undo.setBounds (getWidth() - 82, y, 72, bh);
     }
     void paint (juce::Graphics& g) override
     {
@@ -498,19 +506,15 @@ public:
         auto val = [&] (const juce::String& t, int x, int w, juce::Colour c)
         { g.setColour (c); g.setFont (uiFont (15.0f)); g.drawText (t, x, 0, w, getHeight(), juce::Justification::centredLeft); };
         cap ("KEY", 14, 36);
-        cap ("TEMPO", 306, 54);
+        cap ("TEMPO", 286, 54);
         const int bars = (int) std::ceil (info.lengthBeats / 4.0 - 0.01);
-        cap ("LENGTH", 566, 56);
-        val (info.hasSample ? juce::String (bars) + (bars == 1 ? " BAR" : " BARS") : juce::String ("--"), 622, 90, kInk);
-        cap ("NOTES", 726, 50);
-        val (juce::String (noteCount), 776, 50, kInk);
-        cap ("TO CHECK", 836, 70);
-        val (juce::String (info.toCheck), 906, 50, info.toCheck > 0 ? kCheck : kInk);
-        if (info.toCheck > 0)
-        {
-            g.setColour (kGoldDark); g.setFont (uiFont (9.5f, false));
-            g.drawText ("dashed notes: give them a listen", 940, 0, 200, getHeight(), juce::Justification::centredLeft);
-        }
+        cap ("LENGTH", 534, 52);
+        val (info.hasSample ? juce::String (bars) + (bars == 1 ? " BAR" : " BARS") : juce::String ("--"), 586, 76, kInk);
+        cap ("NOTES", 664, 46);
+        val (juce::String (noteCount), 710, 40, kInk);
+        cap ("TO CHECK", 754, 64);
+        val (juce::String (info.toCheck), 818, 30, info.toCheck > 0 ? kCheck : kInk);
+        cap ("GENRE", 856, 48);
     }
 
 private:
@@ -540,11 +544,25 @@ private:
             setParam (p, "scale", r >= 200 ? 0.0f : 1.0f);
         });
     }
+    void genreMenu()
+    {
+        static const char* styles[6] = { "Trap", "Drill", "Memphis", "R&B", "Boom Bap", "Lo-fi" };
+        const int sel = juce::roundToInt (getParam (proc, "groove"));
+        juce::PopupMenu m;
+        m.addItem (1, "Auto: use the genre found (" + juce::String (info.genre) + (info.genreSure ? "" : ", a guess") + ")", true, sel == 0);
+        m.addSeparator();
+        for (int k = 0; k < 6; ++k) m.addItem (k + 2, styles[k], true, sel == k + 1);
+        juce::Component::SafePointer<InfoBar> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&genreBtn), [safe] (int r)
+        {
+            if (safe != nullptr && r > 0) setParam (safe->proc, "groove", (float) (r - 1));
+        });
+    }
     void tempoMenu()
     {
         const int mode = juce::roundToInt (getParam (proc, "temposrc"));
         juce::PopupMenu m;
-        m.addItem (1, "Auto: from the file name or the loop length", true, mode == 0);
+        m.addItem (1, "Auto: from the file name, the loop length or the beat", true, mode == 0);
         m.addItem (2, "Same as the song", true, mode == 1);
         m.addItem (3, "Set by hand (double-click the number to type)", true, mode == 2);
         juce::Component::SafePointer<InfoBar> safe (this);
@@ -565,7 +583,7 @@ private:
     SuiteProcessor& proc;
     ScoutInfo info;
     int noteCount = 0;
-    juce::TextButton keyBtn, srcBtn, half { "/2" }, dbl { "x2" }, undo { "UNDO" };
+    juce::TextButton keyBtn, srcBtn, genreBtn, half { "/2" }, dbl { "x2" }, undo { "UNDO" };
     juce::ToggleButton lock;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockAtt;
     juce::Label tempo;
@@ -617,7 +635,7 @@ public:
                 g.setColour (kGold); g.setFont (uiFont (17.0f));
                 g.drawText ("ANALYSING" + juce::String::repeatedString (".", dots), r, juce::Justification::centred);
                 g.setColour (kGoldDim); g.setFont (uiFont (11.5f, false));
-                g.drawText ("finding the key, the chords and the bass notes", r.translated (0, 26), juce::Justification::centred);
+                g.drawText ("finding the key, tempo, genre, chords and bass notes", r.translated (0, 26), juce::Justification::centred);
                 return;
             }
             juce::Path dash; dash.addRoundedRectangle (r.reduced (24.0f), 14.0f);
@@ -627,7 +645,7 @@ public:
             g.setColour (kInk); g.setFont (uiFont (18.0f));
             g.drawText (juce::String (proc.def.dropHint), r, juce::Justification::centred);
             g.setColour (kGoldDim); g.setFont (uiFont (11.5f, false));
-            g.drawText ("808 Scout finds the bass notes, the chords and the key, then gives you 808-ready MIDI", r.translated (0, 26), juce::Justification::centred);
+            g.drawText ("808 Scout finds the key, tempo, genre, chords and bass notes, then writes 808 melodies that fit", r.translated (0, 26), juce::Justification::centred);
             return;
         }
 
@@ -642,9 +660,11 @@ public:
             g.setColour (kGold.withAlpha (black ? 0.015f : 0.04f));
             g.fillRect (grid.getX(), y, grid.getWidth(), rowH - 1.0f);
             auto k = juce::Rectangle<float> (keys.getX(), y, keys.getWidth(), rowH - 1.0f);
-            g.setColour (black ? juce::Colour (0xff17151a) : juce::Colour (0xffe9e2d0));
+            if (black) g.setColour (juce::Colour (0xff0b0a0d));
+            else g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a3122), k.getX(), 0, juce::Colour (0xff1f1b14), k.getRight(), 0, false));
             g.fillRect (k);
-            g.setColour (black ? kGoldDim : juce::Colour (0xff2a1a02));
+            g.setColour (kGold.withAlpha (0.25f)); g.drawHorizontalLine ((int) (y + rowH - 1.0f), k.getX(), k.getRight());
+            g.setColour (black ? kGoldDim : kGold);
             g.setFont (uiFont (juce::jlimit (7.5f, 10.5f, rowH * 0.62f)));
             g.drawText (noteName (m, convention), k.reduced (4.0f, 0), juce::Justification::centredRight);
         }
@@ -673,8 +693,8 @@ public:
             for (int i = 0; i < n; ++i) w.lineTo (grid.getX() + (wEnd - grid.getX()) * (float) i / (float) (n - 1), cy - juce::jmin (1.0f, peaks[(size_t) i]) * hh);
             for (int i = n - 1; i >= 0; --i) w.lineTo (grid.getX() + (wEnd - grid.getX()) * (float) i / (float) (n - 1), cy + juce::jmin (1.0f, peaks[(size_t) i]) * hh);
             w.closeSubPath();
-            juce::ColourGradient wg (juce::Colour (0xff8a5a12).withAlpha (0.55f), 0, cy - hh, juce::Colour (0xff8a5a12).withAlpha (0.55f), 0, cy + hh, false);
-            wg.addColour (0.5, juce::Colour (0xffd9a23c).withAlpha (0.38f));
+            juce::ColourGradient wg (juce::Colour (0xff6f4a10).withAlpha (0.6f), 0, cy - hh, juce::Colour (0xff6f4a10).withAlpha (0.6f), 0, cy + hh, false);
+            wg.addColour (0.5, kGold.withAlpha (0.42f));
             g.setGradientFill (wg); g.fillPath (w);
             g.setColour (kGold.withAlpha (0.22f)); g.strokePath (w, juce::PathStrokeType (0.8f));
         }
@@ -939,7 +959,7 @@ private:
 };
 
 //==============================================================================
-// Everything is laid out at 1180x820 and scaled as one piece when the window is resized.
+// Everything is laid out at 1180x884 and scaled as one piece when the window is resized.
 class Content : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
@@ -973,7 +993,7 @@ public:
         addAndMakeVisible (presets);
 
         reroll.getProperties().set ("hot", true);
-        reroll.setTooltip ("A new 808 pattern over the detected notes, in the REROLL STYLE. Press again for another.");
+        reroll.setTooltip ("A new 808 pattern over the detected notes, in the song's style. Press again for another.");
         original.setTooltip ("Go back to the notes 808 Scout detected");
         reroll.onClick   = [this] { proc.getEngine().triggerAction (0); showStatus ("New 808 pattern"); };
         original.onClick = [this] { proc.getEngine().triggerAction (1); showStatus ("Back to the detected notes"); };
@@ -987,7 +1007,7 @@ public:
         knob ("glide", "GLIDE"); knob ("sub", "SUB LAYER"); knob ("click", "CLICK");
         knob ("samplelvl", "SAMPLE"); knob ("duck", "DUCK");
         type808 = std::make_unique<BoxCell> (proc, "type", "808 TYPE");     addAndMakeVisible (*type808);
-        groove  = std::make_unique<BoxCell> (proc, "groove", "REROLL STYLE"); addAndMakeVisible (*groove);
+        groove  = std::make_unique<BoxCell> (proc, "groove", "STYLE (IDEAS + REROLL)"); addAndMakeVisible (*groove);
         followKick.setButtonText ("FOLLOW KICK");
         followKick.setTooltip ("Rerolls put 808 hits where the sample's kick drum hits");
         followAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "followkick", followKick);
@@ -1013,6 +1033,18 @@ public:
         preview.setTooltip ("Hear the 808 under your sample without pressing play in your DAW");
         preview.onClick = [this] { if (api != nullptr) api->setPreview (preview.getToggleState()); };
         addAndMakeVisible (saveMid); addAndMakeVisible (preview);
+
+        for (int i = 0; i < 6; ++i)
+        {
+            auto* b = ideaBtns.add (new juce::TextButton (juce::String (i + 1)));
+            b->setTooltip ("Put this 808 idea in the roll (Undo goes back)");
+            b->onClick = [this, i] { if (api != nullptr) { api->useIdea (i); showStatus ("808 idea " + juce::String (i + 1) + " - press PREVIEW or play your song to hear it"); } };
+            addAndMakeVisible (b);
+        }
+        newIdeas.getProperties().set ("hot", true);
+        newIdeas.setTooltip ("Write six new 808 melodies for this song");
+        newIdeas.onClick = [this] { if (api != nullptr) { api->newIdeas(); showStatus ("Six new 808 ideas - click one to try it"); } };
+        addAndMakeVisible (newIdeas);
 
         status.setJustificationType (juce::Justification::centredLeft);
         status.setFont (uiFont (11.0f, false));
@@ -1072,6 +1104,9 @@ public:
         g.drawText ("S I G N A T U R E   B A S S   F I N D E R", 0, 50, kW, 12, juce::Justification::centred);
 
         plate (g, info.getBounds().toFloat(), 10.0f);
+        plate (g, ideasArea.toFloat(), 12.0f);
+        g.setColour (juce::Colour (0xffc9a659)); g.setFont (uiFont (11.0f));
+        g.drawText ("8 0 8   I D E A S", ideasArea.getX() + 16, ideasArea.getY(), 130, ideasArea.getHeight(), juce::Justification::centredLeft);
         for (auto& pr : { detectArea, quantArea, octArea, exportArea, soundArea, mixArea })
             plate (g, pr.toFloat(), 14.0f);
         plateTitle (g, detectArea.toFloat(), "DETECT");
@@ -1104,13 +1139,24 @@ public:
         roll.setBounds (18, 126, kW - 36, 352);
         status.setBounds (24, kH - 18, 700, 16);
 
-        detectArea = { 18, 488, 330, 176 };
-        quantArea  = { 358, 488, 290, 176 };
-        octArea    = { 658, 488, 200, 176 };
-        exportArea = { 868, 488, kW - 18 - 868, 176 };
-        soundArea  = { 18, 672, 760, 130 };
-        mixArea    = { 788, 672, kW - 18 - 788, 130 };
+        ideasArea  = { 18, 486, kW - 36, 54 };
+        detectArea = { 18, 550, 330, 176 };
+        quantArea  = { 358, 550, 290, 176 };
+        octArea    = { 658, 550, 200, 176 };
+        exportArea = { 868, 550, kW - 18 - 868, 176 };
+        soundArea  = { 18, 734, 760, 130 };
+        mixArea    = { 788, 734, kW - 18 - 788, 130 };
         bg = {};
+
+        // 808 IDEAS strip
+        {
+            const int x0 = ideasArea.getX() + 140, nw = 132, right = ideasArea.getRight() - 12;
+            newIdeas.setBounds (right - nw, ideasArea.getY() + 8, nw, ideasArea.getHeight() - 16);
+            const int avail = newIdeas.getX() - 14 - x0;
+            const int bw = (avail - 5 * 6) / 6;
+            for (int i = 0; i < ideaBtns.size(); ++i)
+                ideaBtns[i]->setBounds (x0 + i * (bw + 6), ideasArea.getY() + 8, bw, ideasArea.getHeight() - 16);
+        }
 
         // DETECT: 3 knobs + EXPORT switch
         for (int i = 0; i < 3; ++i) knobs[(size_t) i]->setBounds (detectArea.getX() + 14 + i * 102, detectArea.getY() + 26, 98, 102);
@@ -1165,6 +1211,15 @@ private:
         dragTile.noteCount = (int) notes.size(); dragTile.repaint();
         rangeLo.repaint(); rangeHi.repaint();
         bpmNow = inf.bpm; keyNow = juce::String (inf.keyName);
+        for (int i = 0; i < ideaBtns.size(); ++i)
+        {
+            auto* b = ideaBtns[i];
+            const bool have = i < (int) inf.ideas.size();
+            b->setEnabled (have);
+            b->setButtonText (juce::String (i + 1) + "  " + (have ? juce::String (inf.ideas[(size_t) i]) : juce::String ("--")));
+            b->setToggleState (i == inf.activeIdea, juce::dontSendNotification);
+        }
+        ideaStyle = inf.hasSample ? juce::String (inf.style) + (inf.styleAuto ? " (genre)" : "") : juce::String();
         if (preview.getToggleState() != inf.previewing) preview.setToggleState (inf.previewing, juce::dontSendNotification);
         const auto fn = proc.getLoadedFileName();
         if (fileName.getText() != fn) fileName.setText (fn.isEmpty() ? juce::String ("No sample loaded") : fn, juce::dontSendNotification);
@@ -1255,7 +1310,10 @@ private:
     double bpmNow = 120;
     juce::String keyNow;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> detectArea, quantArea, octArea, exportArea, soundArea, mixArea;
+    juce::Rectangle<int> ideasArea, detectArea, quantArea, octArea, exportArea, soundArea, mixArea;
+    juce::OwnedArray<juce::TextButton> ideaBtns;
+    juce::TextButton newIdeas { "NEW IDEAS" };
+    juce::String ideaStyle;
     juce::Image bg;
 };
 

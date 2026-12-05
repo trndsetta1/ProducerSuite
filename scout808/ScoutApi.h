@@ -29,6 +29,13 @@ struct ScoutInfo
     bool canUndo = false;
     bool previewing = false;
     double playBeat = -1;         // where playback is, in beats (-1 = stopped)
+    std::string genre;            // genre found in the sample ("Trap", "Drill", ...)
+    bool genreSure = false;       // false = a best guess (e.g. no drums)
+    std::string style;            // style used for 808 ideas / rerolls
+    bool styleAuto = true;        // style follows the genre
+    double audioBpm = 0;          // tempo found in the audio (0 = none)
+    std::vector<std::string> ideas;   // names of the 808 ideas ready to use
+    int activeIdea = -1;
 };
 
 class ScoutApi
@@ -43,5 +50,7 @@ public:
     virtual void undo() = 0;
     virtual void setFileBpm (double bpm) = 0;              // tempo found in the file name (0 = none)
     virtual void setPreview (bool on) = 0;                 // play the 808 + sample without the DAW
+    virtual void useIdea (int index) = 0;                  // put 808 idea #index in the roll
+    virtual void newIdeas() = 0;                           // make a fresh set of 808 ideas
 };
 } // namespace suite

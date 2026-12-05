@@ -7,15 +7,19 @@ In FL Studio:
 2. 808 Scout shows up under Generators.
 
 How to use it:
-- Drag a melody or sample onto the screen (or click LOAD).
-- 808 Scout finds the key, the chords and the bass notes and lays them out as 808 notes.
+- Drag a melody, loop or whole beat onto the screen (or click LOAD).
+- 808 Scout finds the key, the tempo, the genre (Trap, Drill, Memphis, R&B, Boom Bap,
+  Lo-fi), the chords and the bass notes, and lays the bass notes out as 808 notes.
+- 808 IDEAS: six different 808 melodies that fit the song (Groove, Hold, Bounce,
+  Slides, Melodic, Rolls). Click one to try it, NEW IDEAS for six more.
+  Click GENRE to choose a different style yourself.
   Notes drawn dashed with a "?" are ones it isn't sure about - give them a listen.
 - Fix notes: drag up/down for pitch, drag the middle or the edges for timing
   (hold Alt for no snap), double-click to add, Delete or right-click to remove, Ctrl+Z to undo.
 - DETECT: Low-Pass (how high to look for bass), Sensitivity, Min Length.
 - EXPORT: Root Notes (one per chord) or Bass Line (every bass hit).
 - QUANTIZE, 808 RANGE, OCTAVE and NOTE NAMES (FL = middle C is C5) shape the MIDI.
-- Tempo comes from the file name (e.g. "Keys 90bpm.wav") or the loop length;
+- Tempo comes from the file name (e.g. "Keys 90bpm.wav"), the loop length or the beat;
   use /2 and x2 if it is half or double, or double-click the number to type it.
 - PREVIEW plays the 808 under your sample. REROLL writes a new 808 pattern.
 - Drag the DRAG MIDI tile straight into FL Studio's playlist or piano roll,

@@ -10,7 +10,9 @@
 //    808 range (low/high), octave, FL / standard / Ableton note names.
 //  * tempo: from the file name, from the loop length, from the song, or set by hand.
 //  * editing: move, resize, add, delete, undo; edits are saved with the project.
-//  * 808 voice: 4 types, sub, click, slides; rerolls in 4 grooves; ducking + limiter.
+//  * genre (trap, drill, memphis, r&b, boom bap, lo-fi) + tempo found in the audio.
+//  * 808 IDEAS: six different 808 melodies that fit the song, in its genre.
+//  * 808 voice: 4 types, sub, click, slides; rerolls; ducking + limiter.
 #include "core/PluginDef.h"
 #include "core/EventLoop.h"
 #include "dsp/DSP.h"
@@ -38,9 +40,9 @@ const double kGrid[] = { 0.0, 0.25, 0.5, 1.0, 4.0 };
 const int kMinor[7] = { 0, 2, 3, 5, 7, 8, 10 }, kMajor[7] = { 0, 2, 4, 5, 7, 9, 11 };
 const char* kNames[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
 enum Type808 { CLEAN, HARD, MEMPHIS, LONGSLIDE };
-enum Groove { TRAP, DRILL, MEMPHIS_G, RNB };
 constexpr int kBassLo = 33, kBassHi = 64, kNB = kBassHi - kBassLo + 1;   // A1 .. E4 candidates
-constexpr int kPlayOffset = 24;   // exported C5 (FL) = MIDI 60 plays the built-in 808 at C3 (MIDI 36)
+constexpr int kPlayOffset = 24;
+constexpr double kAudioBpmConf = 1.25;   // how clear the beat must be to trust the tempo found in the audio   // exported C5 (FL) = MIDI 60 plays the built-in 808 at C3 (MIDI 36)
 
 struct Frame { double t; std::array<float, kNB> bassS, bassF; std::array<float, 12> chroma; float mid; };
 struct Note { double start, len; int pitch; float vel = 0.85f; bool slide = false; bool check = false; float conf = 1.0f; std::string chord; };
@@ -182,7 +184,7 @@ public:
         if (worker.joinable()) worker.join();
         {
             std::lock_guard<std::mutex> g (m);
-            frames.clear(); baseNotes.clear(); finalNotes.clear(); detectedNotes.clear(); undoStack.clear();
+            frames.clear(); baseNotes.clear(); finalNotes.clear(); detectedNotes.clear(); undoStack.clear(); ideas.clear(); activeIdea = -1; audioBpm = 0;
             analysing = true; vis[0].store (1.0f); hasSample = true; sampleSeconds = secs; loopBpm = findLoopBpm (secs); publishLocked();
         }
         const int ticket = ++loadTicket;
@@ -192,6 +194,7 @@ public:
             std::lock_guard<std::mutex> g (m);
             if (ticket != loadTicket.load()) return;
             frames = std::move (a.frames); detectedKey = a.key; detectedMinor = a.minor; kickTimes = std::move (a.kicks); onsetTimes = std::move (a.onsets);
+            hatTimes = std::move (a.hats); audioBpm = a.bpm; audioBpmConf = a.bpmConf;
             derivedLp = -1.0f; lastHash = 0; baseNotes.clear(); analysing = false; vis[0].store (0.0f);
             redetectLocked();
         };
@@ -246,7 +249,7 @@ public:
         if (detectedNotes.empty()) return;
         pushUndoLocked();
         if (a == 0) rerollLocked();                                                       // REROLL
-        else if (a == 1) { baseNotes = detectedNotes; rolls = 0; custom = false; publishLocked(); } // ORIGINAL
+        else if (a == 1) { baseNotes = detectedNotes; rolls = 0; custom = false; activeIdea = -1; publishLocked(); } // ORIGINAL
     }
 
     //-------------------------------------------------------------------------------------------
@@ -254,7 +257,9 @@ public:
     bool getScout (std::vector<ScoutNote>& notes, std::vector<ScoutChord>& chords, ScoutInfo& info) const override
     {
         std::lock_guard<std::mutex> g (m);
-        const_cast<ScoutEngine*> (this)->redetectLocked();
+        auto* self = const_cast<ScoutEngine*> (this);
+        self->redetectLocked();
+        if (! detectedNotes.empty() && self->grooveLocked() != ideaGroove) { self->makeIdeasLocked(); self->ideaGroove = self->grooveLocked(); }
         notes.clear(); chords.clear();
         int check = 0;
         for (const auto& n : baseNotes)
@@ -276,6 +281,16 @@ public:
         info.tempoSource = tempoSource;
         info.lengthBeats = sampleSeconds / (60.0 / bpmUsed);
         info.toCheck = check;
+        static const char* gnames[6] = { "Trap", "Drill", "Memphis", "R&B", "Boom Bap", "Lo-fi" };
+        info.genre = gnames[std::clamp (detectedGenre, 0, 5)];
+        info.genreSure = genreSure;
+        info.style = gnames[std::clamp (grooveLocked(), 0, 5)];
+        info.styleAuto = upi (GROOVE) == 0;
+        info.audioBpm = audioBpm;
+        static const char* inames[6] = { "GROOVE", "HOLD", "BOUNCE", "SLIDES", "MELODIC", "ROLLS" };
+        info.ideas.clear();
+        for (size_t i = 0; i < ideas.size() && i < 6; ++i) info.ideas.push_back (inames[i]);
+        info.activeIdea = activeIdea;
         info.canUndo = ! undoStack.empty();
         info.previewing = previewOn.load();
         info.playBeat = playBeat.load();
@@ -315,6 +330,15 @@ public:
     }
     void setFileBpm (double b) override { std::lock_guard<std::mutex> g (m); fileBpm = b; }
     void setPreview (bool on) override { previewOn.store (on); }
+    void useIdea (int i) override
+    {
+        std::lock_guard<std::mutex> g (m);
+        if (i < 0 || i >= (int) ideas.size()) return;
+        pushUndoLocked();
+        baseNotes = ideas[(size_t) i]; activeIdea = i; custom = true;
+        publishLocked();
+    }
+    void newIdeas() override { std::lock_guard<std::mutex> g (m); makeIdeasLocked(); }
 
     //-------------------------------------------------------------------------------------------
     // Saved with the project: file tempo + any edited / rerolled notes.
@@ -447,7 +471,7 @@ public:
 private:
     //-------------------------------------------------------------------------------------------
     // Analysis (background thread)
-    struct Analysis { std::vector<Frame> frames; int key = 9; bool minor = true; std::vector<double> kicks, onsets; };
+    struct Analysis { std::vector<Frame> frames; int key = 9; bool minor = true; std::vector<double> kicks, onsets, hats; double bpm = 0, bpmConf = 0; };
 
     // A loop that is a whole number of bars long gives its own tempo (85-170 BPM).
     static double findLoopBpm (double secs)
@@ -577,6 +601,104 @@ private:
                     if (tt - last > 0.06) { out.onsets.push_back (tt); last = tt; }
                 }
         }
+        // hats (above 6 kHz) and the tempo, from onset strength in 5.8 ms steps
+        {
+            const int hs = 256; const double fps = rate / hs;
+            dsp::Biquad h1, h2, l1, l2; h1.highpass (6000.0, 0.707, rate); h2.highpass (6000.0, 0.707, rate);
+            l1.lowpass (180.0, 0.707, rate); l2.lowpass (180.0, 0.707, rate);
+            std::vector<float> eh, el, ef; double ah = 0, al = 0, af = 0; int c = 0;
+            for (size_t i = 0; i < x.size(); ++i)
+            {
+                const float v = x[i], hv = h2.process (h1.process (v)), lv = l2.process (l1.process (v));
+                ah += hv * hv; al += lv * lv; af += v * v;
+                if (++c == hs)
+                {
+                    eh.push_back ((float) std::log (1e-10 + ah / hs)); el.push_back ((float) std::log (1e-10 + al / hs)); ef.push_back ((float) std::log (1e-10 + af / hs));
+                    ah = al = af = 0; c = 0;
+                }
+            }
+            const size_t E = eh.size();
+            std::vector<float> fh (E, 0.0f), on (E, 0.0f);
+            float mxh = 1e-9f;
+            for (size_t i = 2; i < E; ++i)
+            {
+                const bool highLoud = eh[i] - ef[i] > -4.6f && ef[i] > -18.0f;      // highs are >1% of the energy
+                fh[i] = highLoud ? std::max (0.0f, eh[i] - eh[i - 2]) : 0.0f;
+                mxh = std::max (mxh, fh[i]);
+                on[i] = fh[i] + std::max (0.0f, el[i] - el[i - 2]) + 0.5f * std::max (0.0f, ef[i] - ef[i - 2]);
+            }
+            double last = -1;
+            for (size_t i = 1; i + 1 < E; ++i)
+                if (fh[i] > 0.35f * mxh && mxh > 1.0f && fh[i] >= fh[i - 1] && fh[i] > fh[i + 1])
+                {
+                    const double tt = (double) (i - 1) * hs / rate;
+                    if (tt - last > 0.04) { out.hats.push_back (tt); last = tt; }
+                }
+            // tempo: autocorrelation of the (locally detrended) onset strength
+            std::vector<double> o (E, 0.0);
+            for (size_t i = 0; i < E; ++i)
+            {
+                double m = 0; int k = 0;
+                for (size_t j = i >= 12 ? i - 12 : 0; j <= std::min (E - 1, i + 12); ++j) { m += on[j]; ++k; }
+                o[i] = std::max (0.0, on[i] - m / std::max (1, k));
+            }
+            {   // soften: hits rarely land exactly on a 5.8 ms step
+                std::vector<double> sm (E, 0.0);
+                for (size_t i = 0; i < E; ++i)
+                    for (int k = -2; k <= 2; ++k)
+                    {
+                        const long j = (long) i + k;
+                        if (j >= 0 && j < (long) E) sm[i] += o[(size_t) j] * (3 - std::abs (k)) / 9.0;
+                    }
+                o.swap (sm);
+            }
+            std::vector<double> cache;
+            auto acInt = [&] (size_t L)
+            {
+                if (L >= E) return 0.0;
+                if (cache.size() <= L) cache.resize (L + 1, -1.0);
+                if (cache[L] < 0) { double sum = 0; for (size_t i = 0; i + L < E; ++i) sum += o[i] * o[i + L]; cache[L] = sum / (double) (E - L); }
+                return cache[L];
+            };
+            auto ac = [&] (double L) { const size_t a = (size_t) L; const double f = L - (double) a; return acInt (a) * (1 - f) + acInt (a + 1) * f; };
+            double bestB = 0, bestS = -1, sum = 0; int n = 0;
+            if (E > (size_t) (fps * 4))
+            {
+                for (double b = 60.0; b <= 200.0; b += 0.25)
+                {
+                    const double L = 60.0 * fps / b;
+                    const double lg = std::log2 (b / 120.0);
+                    const double sc = (ac (L) + 0.5 * ac (2 * L) + 0.5 * ac (4 * L)) * std::exp (-0.5 * lg * lg / (0.7 * 0.7));
+                    sum += sc; ++n;
+                    if (sc > bestS) { bestS = sc; bestB = b; }
+                }
+                // no drums to say otherwise: slow pulses (chord changes) are usually half-time, so prefer the double
+                if (bestB < 85.0 && out.hats.size() < 8)
+                {
+                    const double L2 = 60.0 * fps / (bestB * 2.0);
+                    const double s2 = ac (L2) + 0.5 * ac (2 * L2) + 0.5 * ac (4 * L2);
+                    (void) s2; bestB *= 2.0;
+                }
+                // fix double / half time from how busy the drums are at that tempo
+                {
+                    const double beatsAt = (double) x.size() / rate * bestB / 60.0;
+                    const double hatsPerBeat = out.hats.size() / std::max (1.0, beatsAt);
+                    const double hitsPerBeat = (out.hats.size() + out.kicks.size()) / std::max (1.0, beatsAt);
+                    if (bestB < 90.0 && hatsPerBeat >= 3.0 && bestB * 2.0 <= 200.0) bestB *= 2.0;
+                    else if (bestB > 110.0 && out.hats.size() >= 8 && hitsPerBeat < 1.0) bestB *= 0.5;
+                }
+                // refine on longer spans (4 and 8 beats)
+                double refB = bestB, refS = -1;
+                for (double b = bestB - 1.0; b <= bestB + 1.0; b += 0.02)
+                {
+                    const double L = 60.0 * fps / b;
+                    const double sc = ac (L) + ac (4 * L) + ac (8 * L);
+                    if (sc > refS) { refS = sc; refB = b; }
+                }
+                out.bpm = std::fabs (refB - std::round (refB)) < 0.35 ? std::round (refB) : std::round (refB * 10.0) / 10.0;
+                out.bpmConf = n > 0 && sum > 0 ? bestS / (sum / n) : 0.0;
+            }
+        }
         // key (Krumhansl profiles on the harmonic chroma)
         static const double maj[12] = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
         static const double mnr[12] = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
@@ -683,6 +805,15 @@ private:
         return path;
     }
 
+    // A whole-bar length only counts as a loop if the beat in the audio doesn't disagree.
+    bool loopAgrees() const
+    {
+        if (audioBpm <= 0 || audioBpmConf <= kAudioBpmConf) return true;
+        for (double f : { 1.0, 2.0, 0.5 })
+            if (std::fabs (loopBpm - audioBpm * f) <= 0.008 * loopBpm) return true;
+        return false;
+    }
+
     void pushUndoLocked()
     {
         undoStack.push_back (baseNotes);
@@ -707,15 +838,16 @@ private:
         double bpm; std::string src;
         if (tempoMode == 2) { bpm = up (BPM); src = "SET"; }
         else if (tempoMode == 0 && fileBpm > 0) { bpm = fileBpm; src = "FILE"; }
-        else if (tempoMode == 0 && loopBpm > 0) { bpm = loopBpm; src = "LOOP"; }
+        else if (tempoMode == 0 && loopBpm > 0 && loopAgrees()) { bpm = loopBpm; src = "LOOP"; }
+        else if (tempoMode == 0 && audioBpm > 0 && audioBpmConf > kAudioBpmConf) { bpm = audioBpm; src = "AUDIO"; }
         else { bpm = hostBpm.load(); src = "SONG"; }
         bpm = std::clamp (bpm, 40.0, 300.0);
 
         double h = bpm * 7.0 + 0.5;
         for (int i : { TEMPO_SRC, BPM, KEY, SCALE, STYLE, GRID, OCTAVE, SENS, MINLEN, LOCK, LOWPASS, RANGE_LO, RANGE_HI }) h = h * 1.618 + up (i) * (i + 3);
+        tempoSource = src;
         if (h == lastHash && ! detectedNotes.empty()) return;
         lastHash = h;
-        tempoSource = src;
 
         const double spb = 60.0 / bpm;
         const float sens = up (SENS);
@@ -810,17 +942,70 @@ private:
         if (hasPending) { baseNotes = pending; pending.clear(); hasPending = false; custom = true; }
         kickBeats.clear(); for (double k : kickTimes) kickBeats.push_back (k / spb);
         loopBeatsUi = std::max (4.0, std::ceil (sampleSeconds / spb / 4.0 - 0.01) * 4.0);
+        detectGenreLocked (bpm);
+        makeIdeasLocked(); ideaGroove = grooveLocked();
         publishLocked();
     }
 
-    // A new 808 pattern over the detected roots, in the chosen groove. Each press is different.
-    void rerollLocked()
+    // Genre from the drums + tempo (a best guess; the user can override it).
+    void detectGenreLocked (double bpm)
     {
-        if (detectedNotes.empty()) return;
-        ++rolls;
-        dsp::Rng rng ((uint32_t) (std::chrono::steady_clock::now().time_since_epoch().count() ^ (rolls * 2654435761u)));
-        const int groove = std::clamp (upi (GROOVE), 0, 3);
-        const bool followKick = up (FOLLOWKICK) > 0.5f && kickBeats.size() >= 2;
+        const double spb = 60.0 / bpm;
+        const double beats = std::max (1.0, sampleSeconds / spb);
+        double b = bpm; if (b < 100.0) b *= 2.0;                      // half-time feels count double
+        const double hatsPerBeat = (double) hatTimes.size() / beats;
+        int fast = 0, trip = 0, offs = 0, swingHits = 0, straightHits = 0;
+        for (size_t i = 1; i < hatTimes.size(); ++i)
+        {
+            const double d = (hatTimes[i] - hatTimes[i - 1]) / spb;   // in beats
+            if (d < 0.2) ++fast;
+            if (std::fabs (d - 1.0 / 3.0) < 0.05 || std::fabs (d - 1.0 / 6.0) < 0.03 || std::fabs (d - 2.0 / 3.0) < 0.05) ++trip;
+        }
+        for (double h : hatTimes)
+        {
+            const double ph = std::fmod (h / spb, 1.0);
+            if (ph > 0.4 && ph < 0.75) { ++offs; if (ph > 0.56) ++swingHits; else ++straightHits; }
+        }
+        int kickOff = 0; for (double k : kickTimes) { const double ph = std::fmod (k / spb, 1.0); if (ph > 0.15 && ph < 0.85) ++kickOff; }
+        const bool drums = hatTimes.size() + kickTimes.size() > beats * 0.5;
+        const double hn = std::max<size_t> (1, hatTimes.size() - 1);
+        const double fastF = fast / hn, tripF = trip / hn;
+        const double swing = offs > 3 ? (double) swingHits / offs : 0.0;
+        const double kickSync = kickTimes.empty() ? 0.0 : (double) kickOff / kickTimes.size();
+
+        std::array<double, 6> s {};   // TRAP, DRILL, MEMPHIS, RNB, BOOMBAP, LOFI
+        auto inR = [] (double v, double lo, double hi) { return v >= lo && v <= hi ? 1.0 : 0.0; };
+        if (drums)
+        {
+            s[0] = 1.2 * inR (b, 125, 180) + 1.5 * std::min (1.0, hatsPerBeat / 3.5) + 1.2 * fastF;
+            s[1] = 1.4 * inR (b, 128, 156) + 2.2 * tripF + 0.8 * kickSync - 0.6 * fastF * (tripF < 0.15);
+            s[2] = 1.0 * inR (b, 125, 170) + 1.0 * inR (hatsPerBeat, 1.5, 2.6) + (minorUsed ? 0.5 : 0.0) + 0.5 * kickSync;
+            s[3] = 1.4 * inR (bpm, 55, 110) + 1.0 * inR (hatsPerBeat, 0.0, 2.2) + (minorUsed ? 0.0 : 0.4) - 0.5 * fastF;
+            s[4] = 1.4 * inR (bpm, 82, 100) + 1.0 * inR (hatsPerBeat, 1.5, 2.6) + 1.5 * swing;
+            s[5] = 1.2 * inR (bpm, 60, 92) + 1.6 * swing + 0.6 * inR (hatsPerBeat, 0.0, 2.2);
+        }
+        else
+        {
+            s[0] = 1.0 * inR (b, 125, 180);
+            s[3] = 1.0 * inR (bpm, 55, 110) + (minorUsed ? 0.0 : 0.3);
+            s[4] = 0.8 * inR (bpm, 85, 100);
+            s[5] = 0.6 * inR (bpm, 60, 92);
+        }
+        int best = 0; for (int i = 1; i < 6; ++i) if (s[(size_t) i] > s[(size_t) best]) best = i;
+        double second = -1e9; for (int i = 0; i < 6; ++i) if (i != best) second = std::max (second, s[(size_t) i]);
+        detectedGenre = best;
+        genreSure = drums && s[(size_t) best] - second > 0.35;
+    }
+
+    int grooveLocked() const { const int g = upi (GROOVE); return g <= 0 ? detectedGenre : std::clamp (g - 1, 0, 5); }
+
+    // One 808 pattern over the detected roots. flavor: 0 groove, 1 hold, 2 bounce (kick),
+    // 3 slides, 4 melodic (chord tones), 5 rolls. -1 = random mix (REROLL).
+    std::vector<Note> makePatternLocked (int flavor, dsp::Rng& rng) const
+    {
+        const int groove = grooveLocked();
+        const bool haveKicks = kickBeats.size() >= 2;
+        const bool followKick = flavor == 2 ? haveKicks : (flavor < 0 && up (FOLLOWKICK) > 0.5f && haveKicks);
 
         static const std::vector<std::vector<double>> trap {
             { 0, 2.5 }, { 0, 1.5, 2.5 }, { 0, 0.75, 1.5, 3 }, { 0, 2, 2.75, 3.5 }, { 0, 1.5, 3, 3.5 }, { 0, 0.75, 2, 3.25 },
@@ -831,7 +1016,13 @@ private:
             { 0, 0.75, 1.5, 2, 2.75, 3.5 }, { 0, 0.5, 1.5, 2, 3 }, { 0, 0.75, 1.5, 2.5, 3.25 }, { 0, 1, 1.5, 2.5, 3, 3.5 }, { 0, 0.75, 2, 2.75, 3.5 } };
         static const std::vector<std::vector<double>> rnb {
             { 0, 2 }, { 0, 2.5 }, { 0, 1.5, 3 }, { 0, 3 }, { 0, 2, 3.5 }, { 0 } };
-        const auto& bank = groove == DRILL ? drill : groove == MEMPHIS_G ? memphis : groove == RNB ? rnb : trap;
+        static const std::vector<std::vector<double>> boombap {
+            { 0, 1.75, 2.5 }, { 0, 0.75, 2.5, 3.25 }, { 0, 2.5, 3.5 }, { 0, 1.5, 2.75 }, { 0, 2, 2.75 }, { 0, 0.75, 2.5 } };
+        static const std::vector<std::vector<double>> lofi {
+            { 0, 2 }, { 0, 2.75 }, { 0, 1.5, 3 }, { 0, 3.5 }, { 0 }, { 0, 2.5 } };
+        static const std::vector<std::vector<double>> hold { { 0 }, { 0, 2 }, { 0 } };
+        const auto& bank = flavor == 1 ? hold
+                         : groove == 1 ? drill : groove == 2 ? memphis : groove == 3 ? rnb : groove == 4 ? boombap : groove == 5 ? lofi : trap;
 
         const int* sc = minorUsed ? kMinor : kMajor;
         auto scaleStep = [&] (int pitch, int steps)
@@ -842,19 +1033,32 @@ private:
             return pitch - rel + sc[((t % 7) + 7) % 7] + 12 * oct;
         };
         float octP = 0.1f + rng.uni() * 0.2f, fifthP = rng.uni() * 0.2f, approachP = 0.2f + rng.uni() * 0.4f, rollP = rng.uni() * 0.3f, slideP = 0.4f;
-        double noteLen = 0.5;
-        if (groove == DRILL)     { slideP = 0.55f; octP = 0.25f; rollP *= 0.5f; noteLen = 0.75; }
-        if (groove == MEMPHIS_G) { slideP = 0.05f; octP = 0.35f; rollP = 0.05f; noteLen = 0.375; }
-        if (groove == RNB)       { slideP = 0.35f; octP = 0.05f; rollP = 0.0f; fifthP = 0.15f; approachP = 0.7f; noteLen = 1.5; }
+        double noteLen = 0.5, swing = 0.0;
+        if (groove == 1) { slideP = 0.55f; octP = 0.25f; rollP *= 0.5f; noteLen = 0.75; }
+        if (groove == 2) { slideP = 0.05f; octP = 0.35f; rollP = 0.05f; noteLen = 0.375; }
+        if (groove == 3) { slideP = 0.35f; octP = 0.05f; rollP = 0.0f; fifthP = 0.15f; approachP = 0.7f; noteLen = 1.5; }
+        if (groove == 4) { slideP = 0.1f; octP = 0.15f; rollP = 0.0f; fifthP = 0.2f; noteLen = 0.75; swing = 0.06; }
+        if (groove == 5) { slideP = 0.25f; octP = 0.05f; rollP = 0.0f; fifthP = 0.1f; approachP = 0.5f; noteLen = 1.5; swing = 0.08; }
+        float melodicP = 0.0f;
+        switch (flavor)
+        {
+            case 1: octP = 0.0f; fifthP = 0.0f; rollP = 0.0f; approachP = 0.35f; noteLen = 4.0; break;           // hold
+            case 2: rollP *= 0.5f; break;                                                                         // bounce
+            case 3: slideP = 0.9f; octP = 0.45f; rollP = 0.0f; approachP = 0.8f; break;                           // slides
+            case 4: melodicP = 0.75f; octP = 0.1f; fifthP = 0.0f; rollP = 0.0f; slideP = 0.5f; approachP = 0.6f; break; // melodic
+            case 5: rollP = 0.75f; octP = 0.2f; break;                                                            // rolls
+            default: break;
+        }
 
         std::vector<Note> out;
         for (size_t ni = 0; ni < detectedNotes.size(); ++ni)
         {
             const auto& n = detectedNotes[ni]; const double end = n.start + n.len;
+            const bool chordMinor = ! n.chord.empty() && n.chord.back() == 'm';
             for (double bar = std::floor (n.start / 4.0) * 4.0; bar < end; bar += 4.0)
             {
                 std::vector<double> hits;
-                if (followKick && rng.uni() < 0.75f)
+                if (followKick && (flavor == 2 || rng.uni() < 0.75f))
                 {
                     for (double k : kickBeats)
                     {
@@ -863,33 +1067,48 @@ private:
                     }
                     if (hits.empty() || hits.front() > 0.01) hits.insert (hits.begin(), 0.0);
                     const auto& rh = bank[(size_t) rng.range (0, (int) bank.size() - 1)];
-                    for (double x : rh) if (rng.uni() < 0.25f) hits.push_back (x);
+                    for (double x : rh) if (rng.uni() < (flavor == 2 ? 0.1f : 0.25f)) hits.push_back (x);
                     std::sort (hits.begin(), hits.end()); hits.erase (std::unique (hits.begin(), hits.end()), hits.end());
                 }
                 else hits = bank[(size_t) rng.range (0, (int) bank.size() - 1)];
 
+                int walk = 0;
                 for (size_t k = 0; k < hits.size(); ++k)
                 {
-                    const double st = bar + hits[k];
+                    double st = bar + hits[k];
                     if (st < n.start - 1e-6 || st >= end - 1e-6) continue;
+                    if (swing > 0 && std::fabs (std::fmod (hits[k], 0.5) - 0.25) < 1e-6) st += swing;
                     Note nn; nn.start = st; nn.len = noteLen; nn.pitch = n.pitch;
                     nn.vel = (std::fmod (hits[k], 4.0) < 1e-6) ? 1.0f : 0.72f + rng.uni() * 0.2f;
-                    if (k > 0 && rng.uni() < octP) { nn.pitch += 12; nn.slide = rng.uni() < slideP; }
+                    if (k > 0 && rng.uni() < melodicP)
+                    {
+                        // walk the chord: root, 3rd, 5th, octave (and the 7th now and then)
+                        static const int upWalk[5] = { 0, 1, 2, 3, 4 };
+                        walk = std::min (4, walk + 1 + (rng.uni() < 0.3f ? 1 : 0));
+                        const int third = chordMinor ? 3 : 4;
+                        const int tones[5] = { 0, third, 7, 12, rng.uni() < 0.5f ? 10 : 7 };
+                        const int pick = tones[upWalk[walk]];
+                        nn.pitch = n.pitch + (pick == 10 ? scaleStep (n.pitch, 6) - n.pitch : pick);
+                        nn.slide = rng.uni() < slideP;
+                    }
+                    else if (k > 0 && rng.uni() < octP) { nn.pitch += 12; nn.slide = rng.uni() < slideP; }
                     else if (k > 0 && rng.uni() < fifthP) nn.pitch = scaleStep (n.pitch, 4);
-                    else if (k > 0 && groove == DRILL && rng.uni() < 0.3f) { nn.pitch = scaleStep (n.pitch, rng.uni() < 0.5f ? 2 : -1); nn.slide = true; }
+                    else if (k > 0 && (groove == 1 || flavor == 3) && rng.uni() < 0.3f) { nn.pitch = scaleStep (n.pitch, rng.uni() < 0.5f ? 2 : -1); nn.slide = true; }
                     out.push_back (nn);
                     if (rng.uni() < rollP && st + 0.75 < end)
                     {
-                        const double step = groove == TRAP && rng.uni() < 0.5f ? 1.0 / 6.0 : 0.125;
-                        for (int q = 1; q <= 2; ++q) { Note rr = nn; rr.start = st + 0.25 + step * (q - 1); rr.len = step; rr.vel = 0.62f; rr.slide = false; out.push_back (rr); }
+                        const double step = (groove == 0 || flavor == 5) && rng.uni() < 0.5f ? 1.0 / 6.0 : 0.125;
+                        const int count = flavor == 5 ? 3 : 2;
+                        for (int q = 1; q <= count; ++q) { Note rr = nn; rr.start = st + 0.25 + step * (q - 1); rr.len = step; rr.vel = 0.62f; rr.slide = false; out.push_back (rr); }
                     }
                 }
             }
             if (ni + 1 < detectedNotes.size() && rng.uni() < approachP && end - 0.5 >= n.start + 0.5)
             {
-                Note a; a.start = end - (groove == RNB ? 1.0 : 0.5); a.len = groove == RNB ? 1.0 : 0.5;
+                const bool longA = groove == 3 || groove == 5;
+                Note a; a.start = end - (longA ? 1.0 : 0.5); a.len = longA ? 1.0 : 0.5;
                 a.pitch = scaleStep (detectedNotes[ni + 1].pitch, rng.uni() < 0.5f ? -1 : 1); a.vel = 0.75f;
-                a.slide = groove == RNB || groove == DRILL;
+                a.slide = longA || groove == 1 || flavor == 3;
                 out.push_back (a);
             }
         }
@@ -900,13 +1119,36 @@ private:
         for (size_t i = 0; i < clean.size(); ++i)
         {
             const double gap = i + 1 < clean.size() ? clean[i + 1].start - clean[i].start : 2.0;
-            clean[i].len = clean[i].len < 0.2 ? clean[i].len : std::max (0.125, std::min (2.0, std::max (clean[i].len, gap)));
+            const double maxLen = flavor == 1 ? 4.0 : 2.0;
+            clean[i].len = clean[i].len < 0.2 ? clean[i].len : std::max (0.125, std::min (maxLen, std::max (clean[i].len, gap)));
             if (i + 1 < clean.size()) clean[i].len = std::min (clean[i].len, gap);
             clean[i].pitch = std::clamp (clean[i].pitch, lo - 2, hi + 12);
         }
-        baseNotes = clean;
+        return clean;
+    }
+
+    // REROLL: a new pattern each press, in a random flavour.
+    void rerollLocked()
+    {
+        if (detectedNotes.empty()) return;
+        ++rolls;
+        dsp::Rng rng ((uint32_t) (std::chrono::steady_clock::now().time_since_epoch().count() ^ (rolls * 2654435761u)));
+        const int flavors[6] = { 0, 0, 2, 3, 4, 5 };
+        baseNotes = makePatternLocked (flavors[rng.range (0, 5)], rng);
+        activeIdea = -1;
         custom = true;
         publishLocked();
+    }
+
+    // 808 IDEAS: six different 808 melodies that fit the song.
+    void makeIdeasLocked()
+    {
+        ideas.clear();
+        if (detectedNotes.empty()) return;
+        ++ideaRound;
+        dsp::Rng rng ((uint32_t) (std::chrono::steady_clock::now().time_since_epoch().count() ^ (ideaRound * 2246822519u)));
+        for (int f = 0; f < 6; ++f) ideas.push_back (makePatternLocked (f, rng));
+        activeIdea = -1;
     }
 
     void publishLocked()
@@ -927,7 +1169,10 @@ private:
     float derivedLp = -1.0f;
     std::vector<double> kickTimes, kickBeats, onsetTimes;
     std::vector<Note> baseNotes, finalNotes, playNotes, detectedNotes, pending;
-    std::vector<std::vector<Note>> undoStack;
+    std::vector<std::vector<Note>> undoStack, ideas;
+    std::vector<double> hatTimes;
+    double audioBpm = 0, audioBpmConf = 0;
+    int detectedGenre = 0, activeIdea = -1, ideaGroove = -1; bool genreSure = false; uint32_t ideaRound = 0;
     bool hasPending = false, custom = false, hasSample = false;
     int keyPcUsed = 9, rolls = 0; bool minorUsed = true;
     int detectedKey = 9; bool detectedMinor = true;
@@ -962,7 +1207,7 @@ PluginDef makeDef()
     d.canExportMidi = true;
     std::vector<std::string> keys { "Auto-detect" }; for (auto* k : kNames) keys.push_back (k);
     d.params.resize (NUM);
-    d.params[TEMPO_SRC]  = choice ("temposrc", "Sample Tempo", { "Auto (file name / loop)", "Same as song", "Set manually" }, 0);
+    d.params[TEMPO_SRC]  = choice ("temposrc", "Sample Tempo", { "Auto (file name / loop / audio)", "Same as song", "Set manually" }, 0);
     d.params[BPM]        = flt ("bpm", "Sample BPM", 40.0f, 240.0f, 140.0f, "bpm");
     d.params[KEY]        = choice ("key", "Key", keys, 0);
     d.params[SCALE]      = choice ("scale", "Scale", { "Minor", "Major" }, 0);
@@ -985,18 +1230,18 @@ PluginDef makeDef()
     d.params[TYPE808]    = choice ("type", "808 Type", { "Clean Sub", "Hard", "Memphis", "Long Slide" }, 0);
     d.params[SUB]        = pct ("sub", "Sub Layer", 0.3f);
     d.params[CLICK]      = pct ("click", "Click", 0.2f);
-    d.params[GROOVE]     = choice ("groove", "Reroll Style", { "Trap", "Drill", "Memphis", "R&B" }, 0);
+    d.params[GROOVE]     = choice ("groove", "Style", { "Auto (genre)", "Trap", "Drill", "Memphis", "R&B", "Boom Bap", "Lo-fi" }, 0);
     d.params[FOLLOWKICK] = toggle ("followkick", "Follow Kick", true);
     d.params[DUCK]       = pct ("duck", "Duck Sample", 0.25f);
     d.params[LIMIT]      = toggle ("limit", "Limiter", true);
     d.presets = {
         { "Classic 808",     {} },
         { "Hard Trap 808",   { { "type", 1 }, { "punch", 0.8f }, { "drive", 0.55f }, { "decay", 0.45f }, { "click", 0.4f }, { "sub", 0.45f } } },
-        { "Smooth Slides",   { { "type", 3 }, { "glide", 0.35f }, { "decay", 0.6f }, { "drive", 0.15f }, { "groove", 3 } } },
+        { "Smooth Slides",   { { "type", 3 }, { "glide", 0.35f }, { "decay", 0.6f }, { "drive", 0.15f }, { "groove", 4 } } },
         { "Bass Line",       { { "style", 1 }, { "grid", 1 }, { "minlen", 120.0f } } },
         { "Deep Sub",        { { "octave", -1 }, { "drive", 0.05f }, { "punch", 0.3f }, { "sub", 0.7f }, { "click", 0.05f } } },
-        { "Drill Slides",    { { "type", 1 }, { "groove", 1 }, { "glide", 0.3f }, { "drive", 0.45f }, { "decay", 0.55f } } },
-        { "Memphis Bounce",  { { "type", 2 }, { "groove", 2 }, { "punch", 0.75f }, { "drive", 0.5f }, { "click", 0.35f } } },
+        { "Drill Slides",    { { "type", 1 }, { "groove", 2 }, { "glide", 0.3f }, { "drive", 0.45f }, { "decay", 0.55f } } },
+        { "Memphis Bounce",  { { "type", 2 }, { "groove", 3 }, { "punch", 0.75f }, { "drive", 0.5f }, { "click", 0.35f } } },
     };
     d.makeEngine = [] { return std::make_unique<ScoutEngine>(); };
     return d;
