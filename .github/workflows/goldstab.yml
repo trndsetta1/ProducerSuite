@@ -1,0 +1,55 @@
+name: Build Gold Stab (Windows VST3 + installer)
+
+on:
+  push:
+    paths: ['goldstab/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source and add Gold Stab
+        shell: pwsh
+        run: |
+          tar -xzf src.tar.gz
+          New-Item -ItemType Directory -Force -Path ProducerSuite\plugins\GoldStab | Out-Null
+          Copy-Item goldstab\Def.cpp ProducerSuite\plugins\GoldStab\Def.cpp
+          Get-Content goldstab\plugins_add.cmake | Add-Content ProducerSuite\plugins\plugins.cmake
+      - name: Configure
+        run: cmake -S ProducerSuite -B build -A x64 -DSUITE_ONLY=GoldStab
+      - name: Build VST3
+        run: cmake --build build --config Release --target GoldStab_VST3 --parallel
+      - name: Show output
+        shell: pwsh
+        run: Get-ChildItem -Recurse build\GoldStab_artefacts\Release\VST3 | Select-Object -First 20
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build installer .exe
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" goldstab\GoldStab.iss'
+      - name: Create SHA-256 checksum
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem goldstab\Output\*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          "$hash  $($exe.Name)" | Out-File -Encoding ascii "goldstab\Output\SHA256.txt"
+          "### Installer fingerprint (SHA-256)" >> $env:GITHUB_STEP_SUMMARY
+          "``$hash``  $($exe.Name)" >> $env:GITHUB_STEP_SUMMARY
+      - name: GitHub build attestation
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: goldstab/Output/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GoldStab-Windows-Installer
+          path: |
+            goldstab/Output/*.exe
+            goldstab/Output/SHA256.txt
