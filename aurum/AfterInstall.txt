@@ -1,0 +1,17 @@
+AURUM is installed.
+
+In FL Studio:
+1. Options > Manage plugins > Find more plugins (or Start scan).
+2. Find "Aurum" (Producer Suite) and tick the star so it shows in your list.
+3. Add it to a channel like any instrument.
+
+How to use it:
+- Pick a category on the left (KEYS, BELLS, PLUCKS, LEADS, SYNTHS, PADS), then one of its
+  8 sounds. The arrows step through all 48; RANDOM picks one for you.
+- Click the gold keyboard at the bottom to hear it (lower on a key = louder).
+- SHAPE: Attack (fade in), Release (tail), Tone (dark to bright), Space (reverb).
+- DELAY (synced to your song), CHORUS and PHASER: switch ON, then set the amount.
+- OUTPUT: Octave, Velocity (how much playing harder matters) and Volume.
+- The PRESETS menu has ready-made combinations to start from.
+
+Windows may warn that the installer is from an unknown publisher: click More info > Run anyway.
