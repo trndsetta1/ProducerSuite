@@ -1,0 +1,39 @@
+GOLD MASTER is installed.
+
+In FL Studio:
+1. Options > Manage plugins > Find more plugins (or Start scan).
+2. Find "Gold Master" (Producer Suite) and tick the star.
+3. Put it in the LAST slot of your Master mixer track (it is an effect, not an instrument).
+
+Quick start:
+- Leave AUTO INPUT on. Pick a preset, then turn LOUDNESS up until the zone meter lights
+  OPTIMAL (green) in the loudest part of your song. Around -9 to -7 LUFS integrated is loud.
+- Press UNITY to hear the master at the same volume as your mix, so you judge the sound,
+  not just "louder". BYPASS = your mix with nothing on it.
+
+The controls:
+- EQ: LOW / MID / HIGH, SHINE (adds air to the top end), and a compressor on each band
+  (LOW COMP / MID COMP / HIGH COMP).
+- CLEAN UP: TAME calms harsh highs, CLEAR removes low-mid mud (both only act when needed),
+  VINTAGE blends in a classic warm colour.
+- LIMITER: LOUDNESS pushes into it, CEILING is the highest peak allowed (true peak),
+  EDGE goes from smooth limiting (left) to punchy clipping (right). Middle is a good start.
+- DYNAMICS: GLUE (smooth compression), LIFT (brings quiet parts up), BIND (makes it sound
+  tighter without compressing).
+- COLOUR: WARMTH saturation with a RANGE (lows / full / highs) and MODEL (Dense, Rich, Pure,
+  Rasp), and TAPE (left = warm, right = tight).
+- STEREO: WIDTH widens the mids and highs and keeps the bass in the centre.
+- SNAPSHOTS A / B / C: keep different versions and click to flip between them. COPY copies
+  the current one to another.
+
+The display:
+- SPECTRUM: your master's frequencies, the EQ curve, and gain reduction over time
+  (FULL, 1/3 OCT or BARK view).
+- LOUDNESS: short-term loudness over time with the SAFE / OPTIMAL / CRUSH zones.
+  RESET starts the integrated reading again.
+- REFERENCE: drop in a finished song you like. LISTEN TO switches between your master and
+  the reference (MATCH LEVEL plays it at the same loudness). LISTEN ON lets you check on
+  mono, small speakers or a phone, and DIM turns it down.
+  Set these back to MASTER / NORMAL / no DIM before you export!
+
+Windows may warn that the installer is from an unknown publisher: click More info > Run anyway.
