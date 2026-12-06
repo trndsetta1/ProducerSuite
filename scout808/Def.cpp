@@ -12,7 +12,8 @@
 //  * editing: move, resize, add, delete, undo; edits are saved with the project.
 //  * genre (trap, drill, memphis, r&b, boom bap, lo-fi) + tempo found in the audio.
 //  * 808 IDEAS: six different 808 melodies that fit the song, in its genre.
-//  * 808 voice: 4 types, sub, click, slides; rerolls; ducking + limiter.
+//  * 808 voice: 4 types, sub, click, slides; attack, tone, space, delay, chorus, phaser;
+//    rerolls; ducking + limiter.
 #include "core/PluginDef.h"
 #include "core/EventLoop.h"
 #include "dsp/DSP.h"
@@ -35,7 +36,8 @@ namespace
 enum P { TEMPO_SRC, BPM, KEY, SCALE, STYLE, GRID, OCTAVE, SENS, MINLEN, LOCK,
          LOWPASS, RANGE_LO, RANGE_HI, NOTENAMES,
          SAMPLE_LVL, BASS_LVL, DECAY, PUNCH, DRIVE, GLIDE,
-         TYPE808, SUB, CLICK, GROOVE, FOLLOWKICK, DUCK, LIMIT, NUM };
+         TYPE808, SUB, CLICK, GROOVE, FOLLOWKICK, DUCK, LIMIT,
+         ATTACK808, TONE808, SPACE808, DELAY808, DELAYTIME808, CHORUS808, PHASER808, NUM };
 const double kGrid[] = { 0.0, 0.25, 0.5, 1.0, 4.0 };
 const int kMinor[7] = { 0, 2, 3, 5, 7, 8, 10 }, kMajor[7] = { 0, 2, 4, 5, 7, 9, 11 };
 const char* kNames[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
@@ -55,6 +57,7 @@ struct Bass808
     double semi = 33, targetSemi = 33;
     float env = 0, pitchEnv = 0, clickEnv = 0, vel = 0.85f, lpz = 0;
     bool gate = false, attacking = false;
+    float attackSec = 0.0015f;
     dsp::DCBlock dc;
     dsp::Rng rng { 808 };
 
@@ -83,7 +86,7 @@ struct Bass808
         float dec = decaySec * (type == MEMPHIS ? 0.55f : type == LONGSLIDE ? 1.6f : 1.0f);
         if (gate && attacking)
         {
-            env += (1.0f - env) * dsp::timeCoeff (0.0015, sr);
+            env += (1.0f - env) * dsp::timeCoeff (attackSec, sr);
             if (env > 0.985f) attacking = false;
         }
         else if (gate) env *= 1.0f - dsp::timeCoeff (dec, sr);
@@ -166,6 +169,7 @@ public:
     void prepare (double s, int) override
     {
         sr = s; for (auto& b : keys) b.sr = s; bass.sr = s; lastStep = -1; limiter.prepare (s);
+        fxVerb.prepare (s); fxChorus.prepare (s); fxDL.prepare ((int) (s * 1.6)); fxDR.prepare ((int) (s * 1.6));
         duckRel = dsp::timeCoeff (0.12, s); duckAtk = dsp::timeCoeff (0.004, s);
     }
     void reset() override { bass.release(); playing = -1; }
@@ -386,6 +390,17 @@ public:
         const float glideSec = pv (p, GLIDE) * 0.25f, sub = pv (p, SUB), click = pv (p, CLICK);
         const float sLvl = pv (p, SAMPLE_LVL), bLvl = pv (p, BASS_LVL), duck = pv (p, DUCK);
         const bool limit = pbool (p, LIMIT);
+        // 808 FX (Attack / Tone / Space / Delay / Chorus / Phaser), on the 808 only
+        { const float a = pv (p, ATTACK808); bass.attackSec = keys[0].attackSec = 0.0015f + a * a * 0.35f; }
+        const float tone = pv (p, TONE808), space = pv (p, SPACE808), dly = pv (p, DELAY808), cho = pv (p, CHORUS808), pha = pv (p, PHASER808);
+        if (tone < 0.49f) { toneLP.lowpass (150.0 * std::pow (20000.0 / 150.0, tone / 0.5), 0.707, sr); toneShelf.highShelf (900, 0.0f, sr); }
+        else { toneLP.lowpass (20000.0, 0.707, sr); toneShelf.highShelf (900, (tone - 0.5f) * 24.0f, sr); }
+        const bool fxOn = space > 0.001f || dly > 0.001f || cho > 0.001f || pha > 0.001f;
+        if (space > 0.001f) fxVerb.setParams (0.4f + space * 0.5f, 0.8f + space * 3.0f, 5000.0f, 0.015f, 0.4f, false);
+        static const float dDivs[3] = { 0.5f, 0.75f, 1.0f };
+        const float dSamp = (float) (dDivs[std::clamp (pint (p, DELAYTIME808), 0, 2)] * 60.0 / std::max (40.0, t.bpm > 0 ? t.bpm : 120.0) * sr);
+        fxLfo.set (0.35 + pha * 0.5, sr);
+        fxDLP.setLP (3000, sr); fxDRP.a = fxDLP.a;
         const double sampleBpm = std::max (1.0, bpmUsedAudio.load());
 
         // the DAW's transport drives playback; PREVIEW runs our own clock when the DAW is stopped
@@ -460,7 +475,30 @@ public:
                     const float target = std::min (1.0f, std::max (e1, e2));
                     duckEnv += (target - duckEnv) * (target > duckEnv ? duckAtk : duckRel);
                     const float dg = 1.0f - duck * 0.75f * duckEnv;
-                    float outL = l * dg + b, outR = r * dg + b;
+                    float b2 = toneShelf.process (toneLP.process (b)), bl = b2, br = b2;
+                    if (fxOn)
+                    {
+                        if (pha > 0.001f)
+                        {
+                            const float c = -0.15f - 0.8f * (0.5f + 0.5f * fxLfo.sine());
+                            float xl = bl, xr = br;
+                            for (int k = 0; k < 4; ++k)
+                            {
+                                const float yl = c * xl + apl[(size_t) k] - c * apyl[(size_t) k]; apl[(size_t) k] = xl; apyl[(size_t) k] = yl; xl = yl;
+                                const float yr = c * (xr * 0.98f) + apr[(size_t) k] - c * apyr[(size_t) k]; apr[(size_t) k] = xr; apyr[(size_t) k] = yr; xr = yr;
+                            }
+                            bl = bl * (1.0f - 0.4f * pha) + xl * pha * 0.8f; br = br * (1.0f - 0.4f * pha) + xr * pha * 0.8f;
+                        }
+                        if (cho > 0.001f) fxChorus.process (bl, br, 9.0f, 4.0f, 0.5f, 0.0f, cho);
+                        if (dly > 0.001f)
+                        {
+                            const float el = fxDLP.lp (fxDL.read (dSamp)), er = fxDRP.lp (fxDR.read (dSamp));
+                            fxDL.push (bl + er * 0.35f); fxDR.push (br * 0.5f + el * 0.35f);
+                            bl += el * dly * 0.8f; br += er * dly * 0.8f;
+                        }
+                        if (space > 0.001f) { float vl, vr; fxVerb.process (bl, br, vl, vr); bl += vl * space * 0.7f; br += vr * space * 0.7f; }
+                    }
+                    float outL = l * dg + bl, outR = r * dg + br;
                     if (limit) limiter.process (outL, outR);
                     else { outL = std::tanh (outL); outR = std::tanh (outR); }
                     L[i] = outL; R[i] = outR;
@@ -1185,6 +1223,13 @@ private:
     Bass808 bass;
     std::array<Bass808, 1> keys;
     Limiter limiter;
+    dsp::Biquad toneLP, toneShelf;
+    dsp::FDNReverb fxVerb;
+    dsp::Chorus fxChorus;
+    dsp::DelayLine fxDL, fxDR;
+    dsp::OnePole fxDLP, fxDRP;
+    dsp::LFO fxLfo;
+    std::array<float, 4> apl {}, apr {}, apyl {}, apyr {};
     float duckEnv = 0, duckAtk = 0.01f, duckRel = 0.001f;
     int keyNote = -1, playing = -1;
     std::thread worker;
@@ -1234,6 +1279,13 @@ PluginDef makeDef()
     d.params[FOLLOWKICK] = toggle ("followkick", "Follow Kick", true);
     d.params[DUCK]       = pct ("duck", "Duck Sample", 0.25f);
     d.params[LIMIT]      = toggle ("limit", "Limiter", true);
+    d.params[ATTACK808]  = pct ("attack808", "808 Attack", 0.0f);
+    d.params[TONE808]    = pct ("tone808", "808 Tone", 0.5f);
+    d.params[SPACE808]   = pct ("space808", "808 Space", 0.0f);
+    d.params[DELAY808]   = pct ("delay808", "808 Delay", 0.0f);
+    d.params[DELAYTIME808] = choice ("delaytime808", "808 Delay Time", { "1/8", "1/8 dot", "1/4" }, 1);
+    d.params[CHORUS808]  = pct ("chorus808", "808 Chorus", 0.0f);
+    d.params[PHASER808]  = pct ("phaser808", "808 Phaser", 0.0f);
     d.presets = {
         { "Classic 808",     {} },
         { "Hard Trap 808",   { { "type", 1 }, { "punch", 0.8f }, { "drive", 0.55f }, { "decay", 0.45f }, { "click", 0.4f }, { "sub", 0.45f } } },

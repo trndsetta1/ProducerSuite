@@ -21,6 +21,8 @@ How to use it:
 - QUANTIZE, 808 RANGE, OCTAVE and NOTE NAMES (FL = middle C is C5) shape the MIDI.
 - Tempo comes from the file name (e.g. "Keys 90bpm.wav"), the loop length or the beat;
   use /2 and x2 if it is half or double, or double-click the number to type it.
+- 808 SOUND has two pages: SOUND (type, level, decay, punch, drive, glide, sub, click)
+  and FX (attack, tone, space, delay, chorus, phaser - all on the 808 only).
 - PREVIEW plays the 808 under your sample. REROLL writes a new 808 pattern.
 - Drag the DRAG MIDI tile straight into FL Studio's playlist or piano roll,
   or use SAVE .MID.

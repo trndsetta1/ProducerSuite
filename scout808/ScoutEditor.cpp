@@ -1006,6 +1006,19 @@ public:
         knob ("basslvl", "808 LEVEL"); knob ("decay", "DECAY"); knob ("punch", "PUNCH"); knob ("drive", "DRIVE");
         knob ("glide", "GLIDE"); knob ("sub", "SUB LAYER"); knob ("click", "CLICK");
         knob ("samplelvl", "SAMPLE"); knob ("duck", "DUCK");
+        // 12..17: 808 FX page
+        knob ("attack808", "ATTACK", "FADE IN"); knob ("tone808", "TONE", "DARK / BRIGHT"); knob ("space808", "SPACE", "REVERB");
+        knob ("delay808", "DELAY", "SYNCED ECHO"); knob ("chorus808", "CHORUS", "WIDTH"); knob ("phaser808", "PHASER", "SWIRL");
+        delay808Time = std::make_unique<BoxCell> (proc, "delaytime808", "DELAY TIME"); addAndMakeVisible (*delay808Time);
+        for (auto* b : { &soundTab, &fxTab })
+        {
+            b->setClickingTogglesState (true); b->setRadioGroupId (808);
+            addAndMakeVisible (b);
+        }
+        soundTab.setToggleState (true, juce::dontSendNotification);
+        soundTab.onClick = [this] { setPage (0); };
+        fxTab.onClick = [this] { setPage (1); };
+        fxTab.setTooltip ("808 effects: Attack, Tone, Space, Delay, Chorus, Phaser");
         type808 = std::make_unique<BoxCell> (proc, "type", "808 TYPE");     addAndMakeVisible (*type808);
         groove  = std::make_unique<BoxCell> (proc, "groove", "STYLE (IDEAS + REROLL)"); addAndMakeVisible (*groove);
         followKick.setButtonText ("FOLLOW KICK");
@@ -1174,9 +1187,14 @@ public:
         const int bw = (exportArea.getWidth() - 32) / 2;
         saveMid.setBounds (exportArea.getX() + 12, exportArea.getBottom() - 50, bw, 36);
         preview.setBounds (exportArea.getX() + 20 + bw, exportArea.getBottom() - 50, bw, 36);
-        // 808 SOUND: type + 7 knobs
+        // 808 SOUND: type + 7 knobs (SOUND page) or 6 effects + delay time (FX page)
+        soundTab.setBounds (soundArea.getRight() - 160, soundArea.getY() + 5, 74, 22);
+        fxTab.setBounds (soundArea.getRight() - 82, soundArea.getY() + 5, 68, 22);
         type808->setBounds (soundArea.getX() + 14, soundArea.getY() + 40, 150, 46);
         for (int i = 0; i < 7; ++i) knobs[(size_t) (3 + i)]->setBounds (soundArea.getX() + 176 + i * 82, soundArea.getY() + 24, 80, 100);
+        for (int i = 0; i < 6; ++i) knobs[(size_t) (12 + i)]->setBounds (soundArea.getX() + 14 + i * 90, soundArea.getY() + 24, 86, 104);
+        delay808Time->setBounds (soundArea.getX() + 14 + 6 * 90 + 10, soundArea.getY() + 40, 170, 46);
+        setPage (page);
         // MIX + REROLL
         knobs[10]->setBounds (mixArea.getX() + 10, mixArea.getY() + 24, 78, 100);
         knobs[11]->setBounds (mixArea.getX() + 86, mixArea.getY() + 24, 78, 100);
@@ -1311,6 +1329,19 @@ private:
     juce::String keyNow;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> ideasArea, detectArea, quantArea, octArea, exportArea, soundArea, mixArea;
+    juce::TextButton soundTab { "SOUND" }, fxTab { "FX" };
+    std::unique_ptr<BoxCell> delay808Time;
+    int page = 0;
+    void setPage (int pg)
+    {
+        page = pg;
+        type808->setVisible (pg == 0);
+        for (int i = 3; i <= 9; ++i) knobs[(size_t) i]->setVisible (pg == 0);
+        for (int i = 12; i <= 17; ++i) knobs[(size_t) i]->setVisible (pg == 1);
+        delay808Time->setVisible (pg == 1);
+        soundTab.setToggleState (pg == 0, juce::dontSendNotification);
+        fxTab.setToggleState (pg == 1, juce::dontSendNotification);
+    }
     juce::OwnedArray<juce::TextButton> ideaBtns;
     juce::TextButton newIdeas { "NEW IDEAS" };
     juce::String ideaStyle;

@@ -1,7 +1,7 @@
 ; 808 Scout Windows installer (Inno Setup 6)
 
 #define AppName    "808 Scout"
-#define AppVersion "3.1.0"
+#define AppVersion "3.2.0"
 #define Publisher  "Producer Suite"
 
 [Setup]
