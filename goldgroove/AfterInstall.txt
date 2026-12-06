@@ -1,0 +1,29 @@
+GOLD GROOVE is installed.
+
+In FL Studio:
+1. Options > Manage plugins > Find more plugins (or Start scan).
+2. Find "Gold Groove" (Producer Suite) and tick the star so it shows in your list.
+3. Add it to a channel like any instrument. It plays in time when you press play in FL
+   (or press PLAY inside the plugin to hear it on its own).
+
+How to use it:
+- Pick a genre with the arrows (House, Deep House, Tech House, UK Garage, Speed Garage,
+  Bassline, Afro House, UKG Breaks) and press GENERATE. Every press is a new loop - endless.
+  The < > under GENERATE go back and forward through the loops you made.
+- COMPLEXITY = how much variation and rolls, ENERGY = how busy. FILLS adds a fill at the end.
+- LEARN GROOVE: drop any drum loop on it (or click it). Gold Groove copies the rhythm and
+  swing, then GENERATE makes new loops on that groove (SOURCE: LEARNED).
+- The grid: click to add/remove a hit, drag up/down for velocity, right-click for rolls,
+  mouse wheel to push a hit early/late. NEW on a lane = a new pattern for just that lane.
+- Click a lane name to hear it and edit it below: drop your own sample on the LANE panel,
+  and set Level, Pitch, Decay, Pan and Nudge (early/late in ms).
+- SWING ENGINE: Swing (50-75%), swing on 1/16 or 1/8, Humanize, and groove presets
+  (2-Step Shuffle, Lazy Snare, Pushed Hats, Drunk, Tight Club, MPC Feel).
+- MASTER: 4 kits, Room, Glue (bus compressor), Volume.
+- EXPORT: drag DRAG LOOP (a seamless WAV), DRAG STEMS (one WAV per drum) or DRAG MIDI
+  straight into FL Studio. Files are made at the song's tempo.
+- MIDI in plays the drums too: in FL note names C3-G3 (or C5-G5) = kick, clap, snare, hat, open hat,
+  shaker, perc, rim.
+- Your loop, learned groove and samples are saved in your FL project.
+
+Windows may warn that the installer is from an unknown publisher: click More info > Run anyway.
