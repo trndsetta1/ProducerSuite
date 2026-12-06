@@ -1,0 +1,24 @@
+GOLD STAB is installed.
+
+In FL Studio:
+1. Options > Manage plugins > Find more plugins (or Start scan).
+2. Find "Gold Stab" (Producer Suite) and tick the star so it shows in your list.
+3. Add it to a channel like any instrument.
+
+How to use it:
+- One key plays a whole chord. Play single notes on the piano roll and you get stabs.
+- LAYER A and LAYER B: pick a built-in sound with the arrows, or drag any one-shot
+  (WAV, AIFF, FLAC, MP3) onto a layer. Gold Stab finds the sample's note by itself so
+  the chords stay in tune. X goes back to the built-in sound.
+- BLEND mixes the two layers (middle = both full).
+- CHORD: FIXED SHAPE plays the same chord type on every key (classic garage stab).
+  IN KEY builds the right chord for each key from the KEY and SCALE you set.
+  VOICING, INVERSION and OCTAVE change how the notes are spread.
+- FEEL: Strum rolls the notes, Humanize loosens timing, Width spreads them in stereo.
+  CHOKE makes each new stab cut off the last one.
+- ENVELOPE, FILTER (Snap = filter hit), SPACE (Ambience reverb, Vintage = 90s sampler grit),
+  DELAY (synced to your song).
+- REROLL gives you a new random stab. PRESETS has 13 ready-made ones.
+- Your dropped samples are saved inside your FL project.
+
+Windows may warn that the installer is from an unknown publisher: click More info > Run anyway.
