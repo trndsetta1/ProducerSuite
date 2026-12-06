@@ -430,9 +430,12 @@ private:
 };
 
 //==============================================================================
-constexpr float kGenreSwingPct[8] = { 54, 56, 52, 60, 56, 55, 55, 58 };
-const char* kGenreBlurb[8] = { "4/4  |  120-128 BPM", "4/4, LAID BACK  |  118-124 BPM", "4/4, ROLLING  |  124-130 BPM", "2-STEP SHUFFLE  |  130-136 BPM",
-                               "4/4 + OPEN HATS  |  128-134 BPM", "4/4 BOUNCE  |  135-142 BPM", "TRIBAL PERCS  |  118-124 BPM", "BROKEN BEATS  |  130-136 BPM" };
+constexpr int kGenreCount = 13;
+constexpr float kGenreSwingPct[kGenreCount] = { 54, 56, 52, 60, 56, 55, 55, 58, 50, 58, 56, 57, 64 };
+constexpr int kGenreKit[kGenreCount] = { 0, 2, 3, 1, 1, 3, 2, 1, 4, 5, 2, 5, 0 };
+const char* kGenreBlurb[kGenreCount] = { "4/4  |  120-128 BPM", "4/4, LAID BACK  |  118-124 BPM", "4/4, ROLLING  |  124-130 BPM", "2-STEP SHUFFLE  |  130-136 BPM",
+                               "4/4 + OPEN HATS  |  128-134 BPM", "4/4 BOUNCE  |  135-142 BPM", "TRIBAL PERCS  |  118-124 BPM", "BROKEN BEATS  |  130-136 BPM" ,
+                               "HALF-TIME, HAT ROLLS  |  130-160 BPM", "BOOM BAP  |  85-95 BPM", "SMOOTH POCKET  |  65-100 BPM", "VINTAGE BREAKS  |  80-100 BPM", "SHUFFLE & CHOPS  |  70-140 BPM" };
 
 bool readAudio (const juce::File& f, double maxSeconds, std::vector<float>& L, std::vector<float>& R, double& rate)
 {
@@ -985,7 +988,7 @@ public:
         g.drawImage (bg, juce::Rectangle<float> (0, 0, (float) kW, (float) kH));
         // genre display
         auto d = genreArea.toFloat();
-        const int gi = juce::jlimit (0, 7, juce::roundToInt (getParam (proc, "genre")));
+        const int gi = juce::jlimit (0, kGenreCount - 1, juce::roundToInt (getParam (proc, "genre")));
         juce::GlyphArrangement ga; ga.addLineOfText (logoFont (30.0f), genreName (gi).toUpperCase(), 0.0f, 0.0f);
         juce::Path txt; ga.createPath (txt);
         auto tb = txt.getBounds();
@@ -1107,10 +1110,16 @@ public:
     }
 
 private:
+    static juce::String kitName (int k)
+    {
+        static const char* n[6] = { "Gold 909", "Garage Shine", "Deep Warm", "Raw Club", "Trap 808", "Dusty" };
+        return n[juce::jlimit (0, 5, k)];
+    }
     static juce::String genreName (int i)
     {
-        static const char* n[8] = { "House", "Deep House", "Tech House", "UK Garage", "Speed Garage", "Bassline", "Afro House", "UKG Breaks" };
-        return n[juce::jlimit (0, 7, i)];
+        static const char* n[kGenreCount] = { "House", "Deep House", "Tech House", "UK Garage", "Speed Garage", "Bassline", "Afro House", "UKG Breaks",
+                                             "Trap", "Hip Hop", "R&B", "Soul", "Gospel" };
+        return n[juce::jlimit (0, kGenreCount - 1, i)];
     }
     void pushGen()
     {
@@ -1127,14 +1136,15 @@ private:
     }
     void stepGenre (int d)
     {
-        const int g = (juce::roundToInt (getParam (proc, "genre")) + d + 8) % 8;
+        const int g = (juce::roundToInt (getParam (proc, "genre")) + d + kGenreCount) % kGenreCount;
         setParam (proc, "genre", (float) g);
         setParam (proc, "swing", kGenreSwingPct[g]);
+        setParam (proc, "kit", (float) kGenreKit[g]);
         setParam (proc, "source", 0.0f);
         pushGen();
         if (api) api->generate();
         repaint (genreArea);
-        showStatus (genreName (g) + "  -  swing set to " + juce::String ((int) kGenreSwingPct[g]) + "%");
+        showStatus (genreName (g) + "  -  swing " + juce::String ((int) kGenreSwingPct[g]) + "%, kit: " + kitName (kGenreKit[g]));
     }
     void selectLane (int l, bool fromStrip)
     {

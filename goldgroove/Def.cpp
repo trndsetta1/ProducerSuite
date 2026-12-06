@@ -1,5 +1,6 @@
 // GOLD GROOVE - a house & garage drum loop generator.
-// Endless new loops per genre (House, Deep, Tech, UK Garage, Speed Garage, Bassline, Afro, UKG Breaks),
+// Endless new loops per genre (House, Deep, Tech, UK Garage, Speed Garage, Bassline, Afro, UKG Breaks,
+// Trap, Hip Hop, R&B, Soul, Gospel),
 // a step grid you can edit, LEARN GROOVE (drop a drum loop - its rhythm and swing are copied and adapted),
 // a swing engine (swing, grid, groove presets, nudge, humanize), 4 built-in kits or your own samples per
 // lane, and drag-out WAV loops, stems and MIDI.
@@ -26,10 +27,12 @@ enum LaneKind { K_LVL, K_PITCH, K_DECAY, K_PAN, K_NUDGE, K_MUTE, K_SOLO, K_NUM }
 constexpr int NUM = LANE_BASE + K_NUM * L8;
 inline int lp (int kind, int lane) { return LANE_BASE + kind * L8 + lane; }
 
-const char* kGenres[] = { "House", "Deep House", "Tech House", "UK Garage", "Speed Garage", "Bassline", "Afro House", "UKG Breaks" };
-constexpr int kNumGenres = 8;
-const char* kKits[] = { "Gold 909", "Garage Shine", "Deep Warm", "Raw Club" };
-constexpr int kNumKits = 4;
+const char* kGenres[] = { "House", "Deep House", "Tech House", "UK Garage", "Speed Garage", "Bassline", "Afro House", "UKG Breaks",
+                          "Trap", "Hip Hop", "R&B", "Soul", "Gospel" };
+constexpr int kNumGenres = 13;
+enum { G_TRAP = 8, G_HIPHOP = 9, G_RNB = 10, G_SOUL = 11, G_GOSPEL = 12 };
+const char* kKits[] = { "Gold 909", "Garage Shine", "Deep Warm", "Raw Club", "Trap 808", "Dusty" };
+constexpr int kNumKits = 6;
 const char* kGrooves[] = { "None", "2-Step Shuffle", "Lazy Snare", "Pushed Hats", "Drunk", "Tight Club", "MPC Feel" };
 constexpr int kNumGrooves = 7;
 
@@ -51,6 +54,16 @@ const char* kTpl[kNumGenres][L8] = {
     { "9...9...9...9...", "............7...", "........2.......", "..7...7...7...7.", "......3.......3.", "8686868686868686", "9..6..9...9.6..5", "..6..5...6..5..." },
     // UKG Breaks
     { "9.........9..3..", "....5.......5...", "....9..3.2..9..4", "7797779777977797", "..........3.....", "5.5.5.5.5.5.5.5.", "..3.....3....3..", ".3....3....3...." },
+    // Trap (half-time: clap on beat 3, rolling hats)
+    { "9..2..6...7..3..", "........9.......", "........4.....2.", "9797979797979797", "......3.......3.", "2...2...2...2...", "...3......3.....", ".......2.......3" },
+    // Hip Hop (boom bap)
+    { "9......6.38.....", "....3.......3...", "....9.......9...", "9.7.9.7.9.7.9.7.", "..............3.", "1.1.1.1.1.1.1.1.", "......3......3..", "...2......2....2" },
+    // R&B
+    { "9.....6...5..3..", "....9.......9...", "..2...2.3..2..3.", "7353735373537353", "......3.......4.", "5.5.5.5.5.5.5.5.", "..3.....4......3", "...4..3....4..3." },
+    // Soul
+    { "9.......7.5.....", "....3.......3...", "..2.9..2.3..9.2.", "9.7.9.7.9.7.9.7.", "......4.......4.", "....9.......9...", "3.....3...3.....", "..2.....2......." },
+    // Gospel
+    { "9.....4.6.7.....", "....9.......9...", "....9..3....9.33", "9797979797979797", "..3.......3.....", "6.6.6.6.6.6.6.6.", "...3.......3....", "..3...3...3...3." },
 };
 
 
@@ -92,16 +105,16 @@ Sound synthDrum (int kit, int lane)
     const double sr = s.rate;
     dsp::Rng rng (777u + (uint32_t) (kit * 31 + lane * 7));
     double secs = 0.5;
-    switch (lane) { case KICK: secs = 0.7; break; case CLAP: secs = 0.5; break; case SNARE: secs = 0.4; break; case HAT: secs = 0.15; break;
+    switch (lane) { case KICK: secs = kit == 4 ? 1.6 : 0.7; break; case CLAP: secs = 0.5; break; case SNARE: secs = 0.4; break; case HAT: secs = 0.15; break;
                     case OHAT: secs = 0.7; break; case SHAKER: secs = 0.2; break; case PERC: secs = 0.45; break; default: secs = 0.12; break; }
     const int n = (int) (secs * sr);
     s.L.assign ((size_t) n, 0.0f); s.R.assign ((size_t) n, 0.0f);
     // per-kit flavour
-    const float kickF[4] = { 52, 56, 47, 54 }, kickSweep[4] = { 4.0f, 3.0f, 2.6f, 5.0f }, kickDec[4] = { 0.38f, 0.30f, 0.50f, 0.32f }, kickDrive[4] = { 0.4f, 0.25f, 0.15f, 0.9f };
-    const float clapBp[4] = { 1150, 1400, 1000, 1250 }, clapTail[4] = { 0.16f, 0.12f, 0.22f, 0.14f };
-    const float snTone[4] = { 190, 220, 175, 205 }, snNoise[4] = { 0.7f, 0.8f, 0.55f, 0.9f };
-    const float hatHp[4] = { 7500, 8500, 6500, 8000 }, hatDec[4] = { 0.045f, 0.035f, 0.06f, 0.04f }, ohDec[4] = { 0.32f, 0.26f, 0.42f, 0.30f };
-    const float percF[4] = { 340, 520, 260, 800 };
+    const float kickF[kNumKits] = { 52, 56, 47, 54, 44, 58 }, kickSweep[kNumKits] = { 4.0f, 3.0f, 2.6f, 5.0f, 2.2f, 3.5f }, kickDec[kNumKits] = { 0.38f, 0.30f, 0.50f, 0.32f, 1.1f, 0.28f }, kickDrive[kNumKits] = { 0.4f, 0.25f, 0.15f, 0.9f, 0.3f, 0.6f };
+    const float clapBp[kNumKits] = { 1150, 1400, 1000, 1250, 1300, 1000 }, clapTail[kNumKits] = { 0.16f, 0.12f, 0.22f, 0.14f, 0.18f, 0.10f };
+    const float snTone[kNumKits] = { 190, 220, 175, 205, 200, 180 }, snNoise[kNumKits] = { 0.7f, 0.8f, 0.55f, 0.9f, 0.85f, 0.75f };
+    const float hatHp[kNumKits] = { 7500, 8500, 6500, 8000, 9000, 6000 }, hatDec[kNumKits] = { 0.045f, 0.035f, 0.06f, 0.04f, 0.03f, 0.05f }, ohDec[kNumKits] = { 0.32f, 0.26f, 0.42f, 0.30f, 0.25f, 0.35f };
+    const float percF[kNumKits] = { 340, 520, 260, 800, 650, 300 };
     static const double metal[6] = { 205.3, 304.4, 369.6, 522.7, 540.0, 800.0 };
     dsp::SVF f1, f2;
     dsp::Biquad hp1, hp2;
@@ -203,6 +216,17 @@ Sound synthDrum (int kit, int lane)
         for (int i = n - 1; i >= 0; --i) s.R[(size_t) i] = i >= d ? s.L[(size_t) (i - d)] : 0.0f;
     }
     else s.R = s.L;
+    if (kit == 5)   // "Dusty": darker and a little crunchy, like an old sampler
+    {
+        dsp::OnePole lpL, lpR; lpL.setLP (7000, sr); lpR.setLP (7000, sr);
+        float mx = 1e-6f; for (int i = 0; i < n; ++i) mx = std::max (mx, std::fabs (s.L[(size_t) i]));
+        const float q = mx / 512.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            s.L[(size_t) i] = std::round (lpL.lp (s.L[(size_t) i]) / q) * q;
+            s.R[(size_t) i] = std::round (lpR.lp (s.R[(size_t) i]) / q) * q;
+        }
+    }
     for (int i = 0; i < 300 && i < n; ++i) { const float g = (float) i / 300.0f; s.L[(size_t) (n - 1 - i)] *= g; s.R[(size_t) (n - 1 - i)] *= g; }
     const float target[L8] = { 0.95f, 0.7f, 0.7f, 0.45f, 0.42f, 0.35f, 0.55f, 0.5f };
     normalise (s, target[lane]);
@@ -487,7 +511,12 @@ void generatePattern (const GenSettings& g, const GroovePattern* learned, uint32
                 auto& st = bar0[(size_t) s];
                 st.vel = (uint8_t) std::clamp ((int) (127 * baseVel (l, s, pc, rng)), 1, 127);
                 st.ratchet = 1;
-                if ((l == HAT || l == SHAKER || l == SNARE) && rng.uni() < c * 0.14f) st.ratchet = (uint8_t) (c > 0.7f && rng.uni() < 0.4f ? 3 : 2);
+                if (genre == G_TRAP && l == HAT)
+                {
+                    // trap hat rolls: 1/32 (2), triplets (3) and 1/64 bursts (4), more with complexity
+                    if (rng.uni() < 0.1f + c * 0.3f) { const float r = rng.uni(); st.ratchet = (uint8_t) (r < 0.45f ? 2 : r < 0.85f ? 3 : 4); }
+                }
+                else if ((l == HAT || l == SHAKER || l == SNARE) && rng.uni() < c * 0.14f) st.ratchet = (uint8_t) (c > 0.7f && rng.uni() < 0.4f ? 3 : 2);
                 if (g.learned && learned != nullptr)
                 {
                     const auto& lst = learned->lane[(size_t) l][(size_t) (s % std::max (1, learned->steps))];
@@ -514,7 +543,7 @@ void generatePattern (const GenSettings& g, const GroovePattern* learned, uint32
                             st.offset = lst.offset; st.ratchet = 1;
                         }
                     }
-                    else if (l != KICK || genre == 3 || genre == 7)
+                    else if (l != KICK || genre == 3 || genre >= 7)
                     {
                         // later bars: a few changes, more with complexity
                         const float tchance = templateChance (kTpl[genre][l][s]);
@@ -1266,6 +1295,11 @@ PluginDef makeDef()
         d.params[(size_t) lp (K_SOLO, l)]  = toggle ("solo" + n, nm + " Solo", false);
     }
     d.presets = {
+        { "Trap Rolling Hats", { { "genre", 8 }, { "swing", 50.0f }, { "groove", 0 }, { "kit", 4 }, { "complexity", 0.55f }, { "room", 0.08f } } },
+        { "Boom Bap Hip Hop",  { { "genre", 9 }, { "swing", 58.0f }, { "groove", 6 }, { "kit", 5 }, { "humanize", 0.2f } } },
+        { "R&B Pocket",        { { "genre", 10 }, { "swing", 56.0f }, { "groove", 2 }, { "kit", 2 }, { "room", 0.2f } } },
+        { "Vintage Soul",      { { "genre", 11 }, { "swing", 57.0f }, { "groove", 2 }, { "kit", 5 }, { "room", 0.22f }, { "humanize", 0.25f } } },
+        { "Gospel Shuffle",    { { "genre", 12 }, { "swing", 64.0f }, { "groove", 0 }, { "kit", 0 }, { "room", 0.3f }, { "complexity", 0.5f } } },
         { "UK Garage 2-Step",  { { "genre", 3 }, { "swing", 60.0f }, { "groove", 1 }, { "kit", 1 } } },
         { "Classic House",     { { "genre", 0 }, { "swing", 54.0f }, { "groove", 6 }, { "kit", 0 } } },
         { "Deep House Late Night", { { "genre", 1 }, { "swing", 56.0f }, { "groove", 2 }, { "kit", 2 }, { "room", 0.25f } } },

@@ -8,7 +8,8 @@ In FL Studio:
 
 How to use it:
 - Pick a genre with the arrows (House, Deep House, Tech House, UK Garage, Speed Garage,
-  Bassline, Afro House, UKG Breaks) and press GENERATE. Every press is a new loop - endless.
+  Bassline, Afro House, UKG Breaks, Trap, Hip Hop, R&B, Soul, Gospel) and press GENERATE.
+  Every press is a new loop - endless. Picking a genre also sets its swing and a matching kit.
   The < > under GENERATE go back and forward through the loops you made.
 - COMPLEXITY = how much variation and rolls, ENERGY = how busy. FILLS adds a fill at the end.
 - LEARN GROOVE: drop any drum loop on it (or click it). Gold Groove copies the rhythm and
@@ -19,7 +20,8 @@ How to use it:
   and set Level, Pitch, Decay, Pan and Nudge (early/late in ms).
 - SWING ENGINE: Swing (50-75%), swing on 1/16 or 1/8, Humanize, and groove presets
   (2-Step Shuffle, Lazy Snare, Pushed Hats, Drunk, Tight Club, MPC Feel).
-- MASTER: 4 kits, Room, Glue (bus compressor), Volume.
+- MASTER: 6 kits (incl. Trap 808 and Dusty), Room, Glue (bus compressor), Volume.
+- TRAP: hi-hat rolls (1/32, triplets, 1/64) - turn COMPLEXITY up for more rolls.
 - EXPORT: drag DRAG LOOP (a seamless WAV), DRAG STEMS (one WAV per drum) or DRAG MIDI
   straight into FL Studio. Files are made at the song's tempo.
 - MIDI in plays the drums too: in FL note names C3-G3 (or C5-G5) = kick, clap, snare, hat, open hat,

@@ -1,7 +1,7 @@
 ; Gold Groove Windows installer (Inno Setup 6)
 
 #define AppName    "Gold Groove"
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.0"
 #define Publisher  "Producer Suite"
 
 [Setup]
