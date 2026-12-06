@@ -1,0 +1,55 @@
+name: Build Aurum (Windows VST3 + installer)
+
+on:
+  push:
+    paths: ['aurum/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source and add Aurum
+        shell: pwsh
+        run: |
+          tar -xzf src.tar.gz
+          New-Item -ItemType Directory -Force -Path ProducerSuite\plugins\Aurum | Out-Null
+          Copy-Item aurum\Def.cpp ProducerSuite\plugins\Aurum\Def.cpp
+          Get-Content aurum\plugins_add.cmake | Add-Content ProducerSuite\plugins\plugins.cmake
+      - name: Configure
+        run: cmake -S ProducerSuite -B build -A x64 -DSUITE_ONLY=Aurum
+      - name: Build VST3
+        run: cmake --build build --config Release --target Aurum_VST3 --parallel
+      - name: Show output
+        shell: pwsh
+        run: Get-ChildItem -Recurse build\Aurum_artefacts\Release\VST3 | Select-Object -First 20
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build installer .exe
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" aurum\Aurum.iss'
+      - name: Create SHA-256 checksum
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem aurum\Output\*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          "$hash  $($exe.Name)" | Out-File -Encoding ascii "aurum\Output\SHA256.txt"
+          "### Installer fingerprint (SHA-256)" >> $env:GITHUB_STEP_SUMMARY
+          "``$hash``  $($exe.Name)" >> $env:GITHUB_STEP_SUMMARY
+      - name: GitHub build attestation
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: aurum/Output/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aurum-Windows-Installer
+          path: |
+            aurum/Output/*.exe
+            aurum/Output/SHA256.txt
