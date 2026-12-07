@@ -1,0 +1,37 @@
+PRISM DRUMS is installed.
+
+In FL Studio:
+1. Options > Manage plugins > Find more plugins (or Start scan).
+2. Find "Prism Drums" (Producer Suite) and tick the star so it shows in your list.
+3. Add it to a channel like any instrument.
+
+Two ways to play:
+- ONE SHOT (top of the plugin): the 12 pads play from your piano roll or MIDI keyboard.
+  In FL note names: C3 = KICK, C#3 = 808, D3 = SNARE, D#3 = CLAP, E3 = HI HAT, F3 = OPEN HAT,
+  F#3 = RIM, G3 = SNAP, G#3 = PERC, A3 = TOM, A#3 = SHAKER, B3 = CRASH (C5-B5 work too).
+  Click a pad to hear it (higher on the pad = louder).
+- DRUM LOOP: the loop on the right plays in time with your song when you press play in FL.
+  PLAY LOOP (bottom right) plays it inside the plugin in either mode.
+
+Pads:
+- Drag any sample (wav, aif, flac, mp3, ogg) onto a pad to use your own sound. Right-click a pad
+  to load a sample, go back to the kit sound, mute or solo.
+- The PAD panel sets Level, Pitch, Decay, Pan and Nudge for the selected pad.
+- 6 built-in kits: Neon Trap, Ice Drill, Candy Pop, Dusty Soul, Afro Sun, Club Laser.
+
+Drum loop:
+- Pick a genre with the arrows (Trap, Drill, Rage, Hip Hop, Boom Bap, R&B, Afrobeats, Pop, Gospel,
+  Jersey Club) and press GENERATE. Every press is a new loop. Picking a genre also sets its swing and kit.
+- COMPLEXITY = variation and hat rolls, ENERGY = how busy, FILLS = a fill at the end of the loop.
+- The grid: click to add/remove a hit, drag up/down for velocity, right-click for rolls,
+  mouse wheel to push a hit early/late. NEW on a lane = a new pattern for just that pad.
+
+Sound modes (processing on the whole kit):
+- MODERN:  Boost, Punch, Analog EQ, Grit, Shine, Tighten, Noise
+- VINTAGE: Drive, Punch, Tape, Sampler, Record, Tighten, Noise
+- TEXTURE: Resample, Instability, Delay, Gated Verb, Drive, Shine, Noise
+
+Export: drag LOOP (seamless WAV), STEMS (one WAV per pad) or MIDI straight into FL Studio.
+Your loop and samples are saved in your FL project.
+
+Windows may warn that the installer is from an unknown publisher: click More info > Run anyway.
