@@ -59,7 +59,7 @@ struct Tracker
     std::vector<float> ring;
     int64_t w = 0;
     dsp::Biquad aa1, aa2;
-    std::vector<float> win, diff;
+    std::vector<float> win, diff, coarse;
     float f0 = 0, conf = 0, level = 0;
     bool voiced = false;
     float hist[3] = { 0, 0, 0 };
@@ -68,7 +68,7 @@ struct Tracker
     void prepare (double s)
     {
         sr = s; D = std::max (1, (int) std::lround (sr / 22050.0)); srd = sr / D;
-        ring.assign (kRing, 0.0f); win.assign (2048, 0.0f); diff.assign (2048, 0.0f);
+        ring.assign (kRing, 0.0f); win.assign (2048, 0.0f); diff.assign (2048, 0.0f); coarse.assign (2048, 0.0f);
         aa1.lowpass (srd * 0.42, 0.54, sr); aa2.lowpass (srd * 0.42, 1.31, sr);
         reset();
     }
@@ -90,27 +90,48 @@ struct Tracker
         analyse (type, tracking, live);
         return true;
     }
+    // sum of squared differences - 4 independent accumulators so the compiler can pipeline / vectorise it
+    static float sqDiff (const float* a, const float* b, int N)
+    {
+        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        int j = 0;
+        for (; j + 4 <= N; j += 4)
+        {
+            const float d0 = a[j] - b[j], d1 = a[j + 1] - b[j + 1], d2 = a[j + 2] - b[j + 2], d3 = a[j + 3] - b[j + 3];
+            s0 += d0 * d0; s1 += d1 * d1; s2 += d2 * d2; s3 += d3 * d3;
+        }
+        for (; j < N; ++j) { const float d = a[j] - b[j]; s0 += d * d; }
+        return (s0 + s1) + (s2 + s3);
+    }
     void analyse (int type, float tracking, bool live)
     {
         static const float fmin[5] = { 140, 85, 55, 45, 30 }, fmax[5] = { 1100, 800, 450, 1500, 400 };
         static const int wins[5] = { 640, 800, 1024, 1024, 1600 };
+        static const int kdec[5] = { 1, 1, 2, 1, 4 };      // low voices: find the pitch on a lighter copy first
         const int W = std::min (wins[type], (int) win.size());
         lastW = W;
         if (w < W) { voiced = false; return; }
-        const int maxLag = std::min ((int) (srd / fmin[type]), W / 2), minLag = std::max (2, (int) (srd / fmax[type]));
-        const int N = W - maxLag;
         double e = 0;
         for (int i = 0; i < W; ++i) { const float v = ring[(size_t) ((w - W + i) & (kRing - 1))]; win[(size_t) i] = v; e += (double) v * v; }
         level = (float) std::sqrt (e / W);
         if (level < 0.0015f) { setUnvoiced(); return; }
-        // difference function + cumulative mean normalised
+        // ---- stage 1: coarse search (YIN, cumulative mean normalised difference)
+        const int k = kdec[type];
+        const int Wc = W / k;
+        const float* x = win.data();
+        if (k > 1)
+        {
+            for (int i = 0; i < Wc; ++i) { float a = 0; for (int q = 0; q < k; ++q) a += win[(size_t) (i * k + q)]; coarse[(size_t) i] = a / (float) k; }
+            x = coarse.data();
+        }
+        const double srC = srd / k;
+        const int maxLag = std::min ((int) (srC / fmin[type]), Wc / 2), minLag = std::max (2, (int) (srC / fmax[type]));
+        const int N = Wc - maxLag;
         diff[0] = 1.0f;
         double run = 0;
         for (int tau = 1; tau <= maxLag; ++tau)
         {
-            double s = 0;
-            const float* a = win.data(); const float* b = win.data() + tau;
-            for (int j = 0; j < N; ++j) { const float d = a[j] - b[j]; s += d * d; }
+            const float s = sqDiff (x, x + tau, N);
             run += s;
             diff[(size_t) tau] = run > 0 ? (float) (s * tau / run) : 1.0f;
         }
@@ -128,20 +149,37 @@ struct Tracker
             if (diff[(size_t) m] < thr * 1.7f) best = m;
         }
         if (best < 0) { setUnvoiced(); return; }
-        float tau = (float) best;
-        if (best > 1 && best < maxLag)
+        conf = 1.0f - diff[(size_t) best];
+        float tau;
+        if (k == 1)
         {
-            const float a = diff[(size_t) (best - 1)], b = diff[(size_t) best], c = diff[(size_t) (best + 1)];
+            tau = (float) best;
+            if (best > 1 && best < maxLag)
+            {
+                const float a = diff[(size_t) (best - 1)], b = diff[(size_t) best], c = diff[(size_t) (best + 1)];
+                const float den = a - 2 * b + c;
+                if (std::fabs (den) > 1e-9f) tau += 0.5f * (a - c) / den;
+            }
+        }
+        else
+        {
+            // ---- stage 2: refine on the full-detail copy, only around the coarse answer
+            const int lo = std::max (2, best * k - k - 1), hi = std::min (W / 2, best * k + k + 1);
+            const int Nf = W - hi - 1;
+            float dv[24]; int nb = 0;
+            for (int t = lo - 1; t <= hi + 1 && nb < 24; ++t) dv[nb++] = sqDiff (win.data(), win.data() + t, Nf);
+            int bi = 1; for (int i = 1; i < nb - 1; ++i) if (dv[i] < dv[bi]) bi = i;
+            tau = (float) (lo - 1 + bi);
+            const float a = dv[bi - 1], b = dv[bi], c = dv[bi + 1];
             const float den = a - 2 * b + c;
-            if (std::fabs (den) > 1e-9f) tau += 0.5f * (a - c) / den;
+            if (std::fabs (den) > 1e-12f) tau += 0.5f * (a - c) / den;
         }
         float f = (float) (srd / tau);
-        conf = 1.0f - diff[(size_t) best];
-        if (! live && histN > 0 && voiced)
+        if (histN > 0 && voiced)
         {
-            // studio: guard against sudden octave errors
+            // guard against sudden octave errors
             const float r = f / f0;
-            if ((std::fabs (r - 2.0f) < 0.08f || std::fabs (r - 0.5f) < 0.04f) && conf < 0.9f) f = f0;
+            if ((std::fabs (r - 2.0f) < 0.08f || std::fabs (r - 0.5f) < 0.04f) && conf < (live ? 0.95f : 0.9f)) f = f0;
         }
         unvoicedRun = 0;
         hist[2] = hist[1]; hist[1] = hist[0]; hist[0] = f; histN = std::min (3, histN + 1);
@@ -202,17 +240,29 @@ struct Psola
     dsp::OnePole peakLp;
     float Tu = 200;
 
-    void prepare (double s)
+    // latency follows the lowest note the input type can sing: higher voices get a lot less delay
+    void configure (int type)
+    {
+        static const float fmin[5] = { 140, 85, 55, 45, 30 };
+        const double Tmax = sr / fmin[std::clamp (type, 0, 4)];
+        L = (int) std::ceil (std::clamp (2.4 * Tmax + 0.001 * sr, 0.012 * sr, 0.062 * sr));
+        A = std::min ((int) (1.35 * Tmax) + 2, L / 2 + L / 4);
+        TsCap = L - A - 3;
+        reset();
+    }
+    void prepare (double s, int type)
     {
         sr = s;
-        L = (int) std::lround (0.05 * sr); A = L / 2; TsCap = L - A - 3;
+        if (hann[1] == 0) for (int i = 0; i <= kWin; ++i) hann[(size_t) i] = 0.5f + 0.5f * std::cos ((float) dsp::PI * (float) i / (float) kWin);
         int size = 1; while (size < (int) (sr * 0.4)) size <<= 1;
         mask = size - 1;
         in.assign ((size_t) size, 0.0f); lp.assign ((size_t) size, 0.0f); acc.assign ((size_t) size, 0.0f);
         peakLp.setLP (1000.0, sr);
         Tu = (float) (0.005 * sr);
-        reset();
+        configure (type);
     }
+    static constexpr int kWin = 1024;
+    static inline std::array<float, kWin + 1> hann {};
     void reset()
     {
         std::fill (in.begin(), in.end(), 0.0f); std::fill (lp.begin(), lp.end(), 0.0f); std::fill (acc.begin(), acc.end(), 0.0f);
@@ -276,11 +326,12 @@ struct Psola
             const int K = (int) Ts;
             const int64_t its = (int64_t) std::llround (tsNext);
             const float gg = g * hop / Ts;
-            const float piOverTs = (float) dsp::PI / Ts;
+            const float wScale = (float) kWin / Ts;
+            const double base = (double) m->pos;
             for (int k = -K; k <= K; ++k)
             {
-                const float wv = 0.5f + 0.5f * std::cos ((float) k * piOverTs);
-                acc[(size_t) ((its + k) & mask)] += gg * wv * at ((double) m->pos + (double) k * ffe);
+                const float wv = hann[(size_t) std::min (kWin, (int) ((float) std::abs (k) * wScale + 0.5f))];
+                acc[(size_t) ((its + k) & mask)] += gg * wv * at (base + (double) k * ffe);
             }
             tsNext += std::max (8.0f, hop);
         }
@@ -302,10 +353,10 @@ public:
     {
         sr = s;
         tracker.prepare (sr);
-        psola.prepare (sr);
-        sideDelay.prepare ((int) (sr * 0.06) + 8);
-        dryR.prepare ((int) (sr * 0.06) + 8);
-        dbl1.prepare (sr, 0.04f); dbl2.prepare (sr, 0.04f);
+        psola.prepare (sr, curType);
+        latency.store (psola.L);
+        sideDelay.prepare ((int) (sr * 0.07) + 8);
+        dryR.prepare ((int) (sr * 0.07) + 8);
         dblD1.prepare ((int) (sr * 0.03)); dblD2.prepare ((int) (sr * 0.03));
         dlyL.prepare ((int) (sr * 4.1)); dlyR.prepare ((int) (sr * 4.1));
         throwBuf.prepare ((int) (sr * 0.4));
@@ -316,17 +367,17 @@ public:
         for (auto& x : last) x = -999.0f;
         reset();
     }
-    int latencySamples() const override { return psola.L; }
+    int latencySamples() const override { return latency.load(); }
     double tailSeconds() const override { return 4.0; }
     void reset() override
     {
-        tracker.reset(); psola.reset(); ctrl.reset(); sideDelay.reset(); dryR.reset(); dbl1.reset(); dbl2.reset(); dblD1.reset(); dblD2.reset();
+        tracker.reset(); psola.reset(); ctrl.reset(); sideDelay.reset(); dryR.reset(); dblD1.reset(); dblD2.reset(); dblPh = 0;
         dlyL.reset(); dlyR.reset(); throwBuf.reset(); verb.reset();
         for (auto* b : { &mic1, &mic2, &mic3, &mic4, &hp1, &hp2, &eqp1, &eqp2, &eqp3, &eqL, &eqM, &eqH, &dsBand, &dsSplit, &rvLo, &rvHi })
             b->reset();
         dlyFiltL.lp = dlyFiltL.bp = dlyFiltL.hp = 0; dlyFiltR = dlyFiltL;
         shift = 0; tp = -1; curNote = -1; noteTime = 0; mLp = 0; vibPhase = 0; unvoicedTime = 1;
-        env = 0; dsEnv = 0; throwEnv = 0; throwActive = 0; throwGate = 0;
+        env = 0; dsEnv = 0; throwEnv = 0; throwActive = 0; throwGate = 0; snapBypass = true;
     }
 
     // ---------------------------------------------------------------- TuneApi
@@ -334,7 +385,7 @@ public:
     {
         std::lock_guard<std::mutex> g (dispLock);
         d = disp;
-        d.latencyMs = (int) std::lround (1000.0 * psola.L / sr);
+        d.latencyMs = (int) std::lround (1000.0 * latency.load() / sr);
     }
     void startLearn() override { std::lock_guard<std::mutex> g (dispLock); learnHist.fill (0); learnTime = 0; learning = true; disp.learnReady = false; }
     void stopLearn() override
@@ -373,6 +424,13 @@ public:
         if (t.bpm > 20) bpm = t.bpm;
         configure (p);
         const int type = std::clamp (pint (p, INPUT_TYPE), 0, 4);
+        if (type != curType)
+        {
+            // new input type = new pitch range = new (lower or higher) latency; the host is told and re-aligns
+            curType = type;
+            psola.configure (type); ctrl.reset(); sideDelay.reset();
+            latency.store (psola.L);
+        }
         const float tracking = pv (p, TRACKING);
         const bool live = pint (p, LIVE) == 0;
         const bool bypass = pbool (p, BYPASS);
@@ -384,6 +442,13 @@ public:
         const float dsAmt = pv (p, DESS_AMT) / 100.0f;
         static const float ratios[6] = { 1, 2, 3, 4, 6, 8 };
         const float ratio = ratios[std::clamp (pint (p, COMP), 0, 5)];
+        const float makeup = dbG (20.0f * (1.0f - 1.0f / ratio) * 0.45f);
+        const float dsThr = dbG (-12.0f - 30.0f * dsAmt);
+        const float bypassTarget = bypass ? 0.0f : 1.0f;
+        const float xfCoef = (float) dsp::timeCoeff (0.012, sr);
+        const double dblInc = 1.0 / sr;
+        const float lat = (float) psola.L;
+        if (snapBypass) { wetGain = bypassTarget; snapBypass = false; }
         const float sat = pv (p, SAT) / 100.0f;
         const float width = pv (p, WIDTH) / 100.0f;
         const bool restore = pbool (p, RESTORE);
@@ -408,12 +473,9 @@ public:
             float v = psola.process (x, T, tracker.voiced, ctrl);
             const float dry = psola.dryDelayed();
             sideDelay.push (0.5f * (inL - inR)); dryR.push (inR);
-            if (bypass)
-            {
-                L[i] = dry + sideDelay.read ((float) psola.L);
-                R[i] = dry - sideDelay.read ((float) psola.L);
-                continue;
-            }
+            wetGain += (bypassTarget - wetGain) * xfCoef;
+            const float dL = dry + sideDelay.read (lat), dR = dry - sideDelay.read (lat);
+            if (wetGain < 1e-4f && bypass) { L[i] = dL; R[i] = dR; continue; }   // fully bypassed: skip the chain
             v = dry + (v - dry) * mix;
             // mic sim
             if (micAmt > 0)
@@ -431,15 +493,14 @@ public:
                 const float sb = dsBand.process (v);
                 const float a = std::fabs (sb);
                 dsEnv += (a > dsEnv ? 0.2f : 0.0015f) * (a - dsEnv);
-                const float thr = dbG (-12.0f - 30.0f * dsAmt);
-                const float gr = dsEnv > thr ? std::pow (thr / dsEnv, 0.75f) : 1.0f;
+                const float gr = dsEnv > dsThr ? std::pow (dsThr / dsEnv, 0.75f) : 1.0f;
                 const float hi = dsSplit.process (v);
                 v = v - hi + hi * gr;
             }
             if (ratio > 1.0f)
             {
                 const float g = comp.gain (std::fabs (v), -20.0f, ratio, 4.0f, 90.0f);
-                v *= g * dbG (20.0f * (1.0f - 1.0f / ratio) * 0.45f);
+                v *= g * makeup;
             }
             if (sat > 0.001f) v += sat * (std::tanh (v * (1.0f + sat * 4.0f)) / (1.0f + sat * 1.5f) - v);
             v *= pol;
@@ -447,13 +508,17 @@ public:
             // width: doubled voices, slightly detuned and delayed, panned out
             if (width > 1.001f)
             {
+                // two slowly drifting short delays = a natural double-track on each side (much lighter than pitch shifting)
                 const float amt = (width - 1.0f) * 0.6f;
-                dblD1.push (dbl1.process (v, 1.0045f)); dblD2.push (dbl2.process (v, 0.9955f));
-                oL += amt * dblD1.read ((float) (0.011 * sr)); oR += amt * dblD2.read ((float) (0.017 * sr));
+                dblPh += dblInc;
+                const float m1 = (float) ((0.011 + 0.00035 * std::sin (dsp::TWO_PI * 0.31 * dblPh)) * sr);
+                const float m2 = (float) ((0.017 + 0.00035 * std::sin (dsp::TWO_PI * 0.23 * dblPh + 1.0)) * sr);
+                dblD1.push (v); dblD2.push (v);
+                oL += amt * dblD1.readCubic (m1); oR += amt * dblD2.readCubic (m2);
             }
             if (restore)
             {
-                const float side = sideDelay.read ((float) psola.L) * std::min (width, 1.5f);
+                const float side = sideDelay.read (lat) * std::min (width, 1.5f);
                 oL += side; oR -= side;
             }
             else if (width < 0.999f) { const float mid = 0.5f * (oL + oR), sd = 0.5f * (oL - oR) * width; oL = mid + sd; oR = mid - sd; }
@@ -495,6 +560,7 @@ public:
                 oL += vl * rMix * 1.4f; oR += vr * rMix * 1.4f;
             }
             if (! std::isfinite (oL) || ! std::isfinite (oR)) { oL = oR = 0; reset(); }
+            if (wetGain < 0.9999f) { oL = dL + (oL - dL) * wetGain; oR = dR + (oR - dR) * wetGain; }
             L[i] = oL; R[i] = oR;
             pk = std::max (pk, std::max (std::fabs (oL), std::fabs (oR)));
         }
@@ -669,7 +735,11 @@ private:
     Psola psola;
     CtrlRing ctrl;
     dsp::DelayLine sideDelay, dryR, dblD1, dblD2, dlyL, dlyR, throwBuf;
-    dsp::PitchShifter dbl1, dbl2;
+    double dblPh = 0;
+    float wetGain = 1;
+    bool snapBypass = true;
+    int curType = 1;
+    std::atomic<int> latency { 2205 };
     dsp::Biquad mic1, mic2, mic3, mic4, hp1, hp2, eqp1, eqp2, eqp3, eqL, eqM, eqH, dsBand, dsSplit, rvLo, rvHi;
     dsp::SVF dlyFiltL, dlyFiltR;
     dsp::FDNReverb verb;

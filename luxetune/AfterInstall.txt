@@ -18,7 +18,8 @@ Quick start:
   Stereo Restore, Polarity, Delay (synced, Throw, Stereo, filter) and Reverb.
 - 3 skins (Obsidian, Platinum, Royal) and 15 presets.
 
-Latency is 50 ms; FL Studio compensates it automatically for playback.
+Latency depends on Input Type (Soprano 18 ms, Alto / Tenor 29 ms, Low Male 45 ms, Instrument 54 ms, Bass 62 ms);
+FL Studio compensates it automatically for playback. Pick the highest Input Type that fits the voice for the lowest delay.
 When recording through it live, you will hear that small delay.
 
 Windows may warn that the installer is from an unknown publisher: click More info > Run anyway.

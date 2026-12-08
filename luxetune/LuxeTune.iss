@@ -1,7 +1,7 @@
 ; Luxe Tune Windows installer (Inno Setup 6)
 
 #define AppName    "Luxe Tune"
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.0"
 #define Publisher  "Producer Suite"
 
 [Setup]
