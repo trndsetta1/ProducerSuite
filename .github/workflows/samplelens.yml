@@ -1,0 +1,56 @@
+name: Build SampleLens (Windows app + VST3 + installer)
+
+on:
+  push:
+    paths: ['samplelens/**', '.github/workflows/samplelens.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: MP3 encoder (LAME via vcpkg)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install mp3lame:x64-windows-static-md
+          Get-ChildItem -Recurse "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md\lib" | Select-Object -First 20 | ForEach-Object { $_.FullName }
+
+      - name: Configure
+        shell: pwsh
+        run: cmake -S samplelens -B build -A x64 "-DLAME_ROOT=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md"
+
+      - name: Build app + VST3
+        run: cmake --build build --config Release --target SampleLens_Standalone SampleLens_VST3 --parallel
+
+      - name: Show output
+        shell: pwsh
+        run: Get-ChildItem -Recurse build\SampleLens_artefacts\Release | Select-Object -First 30 | ForEach-Object { $_.FullName }
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" samplelens\installer\SampleLens.iss'
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem samplelens\installer\Output\*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          "$hash  $($exe.Name)" | Out-File -Encoding ascii "samplelens\installer\Output\SHA256.txt"
+          "### Installer fingerprint (SHA-256)" >> $env:GITHUB_STEP_SUMMARY
+          "``$hash``  $($exe.Name)" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SampleLens-Windows-Installer
+          path: |
+            samplelens/installer/Output/*.exe
+            samplelens/installer/Output/SHA256.txt
