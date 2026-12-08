@@ -63,7 +63,7 @@ struct Tracker
     float f0 = 0, conf = 0, level = 0;
     bool voiced = false;
     float hist[3] = { 0, 0, 0 };
-    int histN = 0, unvoicedRun = 0, lastW = 800;
+    int histN = 0, unvoicedRun = 0, lastW = 800, guardRun = 0;
 
     void prepare (double s)
     {
@@ -75,7 +75,7 @@ struct Tracker
     void reset()
     {
         std::fill (ring.begin(), ring.end(), 0.0f);
-        w = 0; decCount = sinceHop = 0; f0 = 0; voiced = false; histN = 0; level = 0; unvoicedRun = 0;
+        w = 0; decCount = sinceHop = 0; f0 = 0; voiced = false; histN = 0; level = 0; unvoicedRun = 0; guardRun = 0;
         aa1.reset(); aa2.reset();
     }
     // returns true when a new analysis is ready
@@ -178,8 +178,10 @@ struct Tracker
         if (histN > 0 && voiced)
         {
             // guard against sudden octave errors
+            // (a brief jump is ignored, but if the new octave holds for ~6 readings it is real: accept it, never lock up)
             const float r = f / f0;
-            if ((std::fabs (r - 2.0f) < 0.08f || std::fabs (r - 0.5f) < 0.04f) && conf < (live ? 0.95f : 0.9f)) f = f0;
+            if ((std::fabs (r - 2.0f) < 0.08f || std::fabs (r - 0.5f) < 0.04f) && conf < (live ? 0.95f : 0.9f) && guardRun < 6) { ++guardRun; f = f0; }
+            else guardRun = 0;
         }
         unvoicedRun = 0;
         hist[2] = hist[1]; hist[1] = hist[0]; hist[0] = f; histN = std::min (3, histN + 1);
@@ -832,22 +834,41 @@ PluginDef makeDef()
     for (int pc = 0; pc < 12; ++pc)
         d.params[(size_t) (NOTE_BASE + pc)] = choice ("note" + std::to_string (pc), std::string ("Note ") + kNoteNames[pc], { "Use", "Remove", "Bypass" }, 0);
 
+    // Presets shape the SOUND. They never touch Key, Scale, Input Type, the keyboard notes, skin or view
+    // (the plugin keeps those as you set them), so every preset tunes to YOUR song's key.
+    // EQ presets: 0 Flat 1 Telephone 2 Radio 3 Air 4 Warm 5 Presence 6 Clarity 7 Lo-Fi
+    // Delay times: 0 1/16 1 1/8 2 1/8D 3 1/4 4 1/4D 5 1/2 6 1/8T 7 1/4T.  Comp: 1 2:1 2 3:1 3 4:1 4 6:1 5 8:1
     d.presets = {
-        { "Lead Vocals - Natural",   { { "retune", 45 }, { "naturalize", 40 }, { "pitchflex", 30 }, { "transition", 10 }, { "micmodel", 1 }, { "micsim", 30 }, { "comp", 2 }, { "reverb", 12 }, { "dess", 30 }, { "skin", 1 } } },
-        { "Hard Tune (Classic Robot)", { { "retune", 0 }, { "naturalize", 0 }, { "pitchflex", 0 }, { "transition", 0 }, { "reverb", 15 }, { "delay", 10 }, { "comp", 3 } } },
-        { "Trap Hard",               { { "retune", 0 }, { "transition", 5 }, { "scale", 2 }, { "sat", 25 }, { "comp", 3 }, { "delay", 15 }, { "delaytime", 3 }, { "throw", 1 }, { "reverb", 10 }, { "dess", 35 } } },
-        { "Melodic Rap",             { { "retune", 10 }, { "naturalize", 15 }, { "transition", 20 }, { "scale", 2 }, { "sat", 15 }, { "comp", 3 }, { "delay", 12 }, { "delaytime", 2 }, { "reverb", 12 } } },
-        { "R&B Smooth",              { { "retune", 30 }, { "naturalize", 50 }, { "pitchflex", 40 }, { "vibflow", 30 }, { "reverb", 22 }, { "decay", 2.4f }, { "delay", 8 }, { "delaytime", 2 }, { "micmodel", 4 }, { "micsim", 40 }, { "skin", 2 } } },
-        { "Gospel Runs",             { { "retune", 50 }, { "naturalize", 60 }, { "pitchflex", 60 }, { "reverb", 25 }, { "decay", 2.8f }, { "skin", 2 } } },
-        { "Pop Polished",            { { "retune", 25 }, { "naturalize", 30 }, { "micmodel", 1 }, { "micsim", 50 }, { "eqpreset", 3 }, { "comp", 3 }, { "dess", 50 }, { "reverb", 18 }, { "delay", 8 }, { "delaytime", 2 }, { "skin", 1 } } },
-        { "Background Vocals Wide",  { { "retune", 15 }, { "width", 170 }, { "hpf", 200 }, { "reverb", 30 }, { "eqpreset", 3 }, { "comp", 2 } } },
-        { "Drill Bounce",            { { "retune", 0 }, { "transition", 0 }, { "scale", 2 }, { "sat", 30 }, { "comp", 4 }, { "delay", 14 }, { "delaytime", 6 }, { "reverb", 8 } } },
-        { "Telephone Ad-Lib",        { { "retune", 5 }, { "eqpreset", 1 }, { "sat", 40 }, { "delay", 20 }, { "delaytime", 1 }, { "throw", 1 }, { "reverb", 5 } } },
-        { "Throw Delay Hook",        { { "retune", 10 }, { "delay", 30 }, { "throw", 1 }, { "feedback", 35 }, { "delaystereo", 1 }, { "reverb", 15 } } },
-        { "Vintage Radio",           { { "retune", 20 }, { "micmodel", 5 }, { "micsim", 100 }, { "eqpreset", 2 }, { "sat", 35 }, { "reverb", 8 } } },
-        { "Deep Voice",              { { "retune", 20 }, { "gender", -4 }, { "throat", 120 }, { "transpose", -3 }, { "reverb", 10 } } },
-        { "Chipmunk",                { { "retune", 10 }, { "transpose", 7 }, { "formant", 0 }, { "reverb", 10 } } },
-        { "Classic Auto Vibrato",    { { "retune", 0 }, { "vibshape", 1 }, { "vibrate", 5.5f }, { "vibpitch", 30 }, { "vibdelay", 250 }, { "vibonset", 300 }, { "reverb", 14 } } },
+        { "Lead Vocals - Natural",     { { "retune", 40 }, { "naturalize", 40 }, { "pitchflex", 30 }, { "transition", 10 }, { "micmodel", 1 }, { "micsim", 45 },
+                                         { "hpf", 90 }, { "eqpreset", 6 }, { "comp", 2 }, { "dess", 35 }, { "reverb", 14 }, { "decay", 1.4f } } },
+        { "Hard Tune (Classic Robot)", { { "retune", 0 }, { "naturalize", 0 }, { "pitchflex", 0 }, { "transition", 0 }, { "eqpreset", 5 }, { "comp", 3 },
+                                         { "sat", 15 }, { "dess", 40 }, { "delay", 12 }, { "delaytime", 2 }, { "reverb", 12 } } },
+        { "Trap Hard",                 { { "retune", 0 }, { "transition", 3 }, { "hpf", 110 }, { "eqpreset", 5 }, { "sat", 30 }, { "comp", 4 }, { "dess", 45 },
+                                         { "width", 140 }, { "delay", 22 }, { "delaytime", 1 }, { "throw", 1 }, { "feedback", 30 }, { "reverb", 10 } } },
+        { "Melodic Rap",               { { "retune", 8 }, { "naturalize", 10 }, { "transition", 15 }, { "eqpreset", 3 }, { "sat", 20 }, { "comp", 3 }, { "dess", 35 },
+                                         { "width", 130 }, { "delay", 16 }, { "delaytime", 2 }, { "delaystereo", 1 }, { "reverb", 16 } } },
+        { "R&B Smooth",                { { "retune", 35 }, { "naturalize", 55 }, { "pitchflex", 40 }, { "vibflow", 35 }, { "micmodel", 4 }, { "micsim", 60 },
+                                         { "eqpreset", 4 }, { "comp", 2 }, { "dess", 30 }, { "reverb", 28 }, { "decay", 2.6f }, { "predelay", 30 },
+                                         { "delay", 10 }, { "delaytime", 3 }, { "delaystereo", 1 } } },
+        { "Gospel Runs",               { { "retune", 60 }, { "naturalize", 60 }, { "pitchflex", 60 }, { "eqpreset", 3 }, { "comp", 2 }, { "dess", 30 },
+                                         { "reverb", 34 }, { "decay", 3.2f }, { "predelay", 40 } } },
+        { "Pop Polished",              { { "retune", 20 }, { "naturalize", 25 }, { "micmodel", 1 }, { "micsim", 55 }, { "eqpreset", 3 }, { "comp", 3 }, { "dess", 50 },
+                                         { "width", 130 }, { "reverb", 20 }, { "delay", 10 }, { "delaytime", 3 }, { "delaystereo", 1 } } },
+        { "Background Vocals Wide",    { { "retune", 12 }, { "width", 195 }, { "hpf", 220 }, { "eqpreset", 3 }, { "comp", 3 }, { "dess", 40 }, { "reverb", 40 }, { "decay", 2.5f } } },
+        { "Drill Bounce",              { { "retune", 0 }, { "transition", 0 }, { "hpf", 120 }, { "eqpreset", 5 }, { "sat", 35 }, { "comp", 4 }, { "dess", 40 },
+                                         { "delay", 18 }, { "delaytime", 6 }, { "reverb", 8 } } },
+        { "Telephone Ad-Lib",          { { "retune", 5 }, { "hpf", 300 }, { "eqpreset", 1 }, { "sat", 45 }, { "comp", 3 }, { "delay", 25 }, { "delaytime", 1 },
+                                         { "throw", 1 }, { "feedback", 35 }, { "reverb", 6 } } },
+        { "Throw Delay Hook",          { { "retune", 10 }, { "comp", 3 }, { "dess", 35 }, { "delay", 35 }, { "throw", 1 }, { "feedback", 40 }, { "delaystereo", 1 },
+                                         { "delaytime", 3 }, { "reverb", 18 } } },
+        { "Vintage Radio",             { { "retune", 20 }, { "micmodel", 5 }, { "micsim", 100 }, { "hpf", 250 }, { "eqpreset", 2 }, { "sat", 40 }, { "comp", 3 }, { "reverb", 10 } } },
+        { "Lo-Fi Bedroom",             { { "retune", 15 }, { "eqpreset", 7 }, { "sat", 30 }, { "comp", 2 }, { "width", 120 }, { "reverb", 22 }, { "decay", 1.8f },
+                                         { "delay", 12 }, { "delaytime", 4 } } },
+        { "Deep Voice",                { { "retune", 20 }, { "transpose", -5 }, { "gender", -4 }, { "throat", 130 }, { "comp", 2 }, { "reverb", 10 } } },
+        { "Octave Down Monster",       { { "retune", 10 }, { "transpose", -12 }, { "gender", -6 }, { "throat", 150 }, { "sat", 25 }, { "comp", 3 }, { "reverb", 12 } } },
+        { "Chipmunk",                  { { "retune", 10 }, { "transpose", 7 }, { "formant", 0 }, { "reverb", 10 } } },
+        { "Classic Auto Vibrato",      { { "retune", 0 }, { "vibshape", 1 }, { "vibrate", 5.5f }, { "vibpitch", 45 }, { "vibdelay", 150 }, { "vibonset", 200 },
+                                         { "comp", 2 }, { "reverb", 14 } } },
     };
     d.makeEngine = [] { return std::make_unique<TuneEngine>(); };
     return d;

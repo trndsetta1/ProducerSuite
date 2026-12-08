@@ -41,4 +41,28 @@ ${_old}
 #endif" _sp2 "${_sp2}")
         file(WRITE ${CMAKE_SOURCE_DIR}/shared/juce/SuiteProcessor.cpp "${_sp2}")
     endif()
+
+    # Presets change the sound, never the song: Key, Scale, Input Type, removed/bypassed notes, skin and view
+    # stay as the user set them (luxetune/TuneEditor.cpp: suitePresetKeeps).
+    target_compile_definitions(LuxeTune PRIVATE SUITE_PRESET_KEEP=1)
+    file(READ ${CMAKE_SOURCE_DIR}/shared/juce/SuiteProcessor.cpp _sp3)
+    string(FIND "${_sp3}" "SUITE_PRESET_KEEP" _has3)
+    if(_has3 EQUAL -1)
+        set(_old3 "    for (const auto& p : def.params) all.emplace_back (p.id, p.def);")
+        string(FIND "${_sp3}" "${_old3}" _at3)
+        if(_at3 EQUAL -1)
+            message(FATAL_ERROR "Could not find the preset defaults loop in SuiteProcessor.cpp")
+        endif()
+        string(REPLACE "${_old3}" "#ifdef SUITE_PRESET_KEEP
+    for (const auto& p : def.params) if (! suitePresetKeeps (p.id)) all.emplace_back (p.id, p.def);
+#else
+${_old3}
+#endif" _sp3 "${_sp3}")
+        set(_old4 "void SuiteProcessor::setCurrentProgram (int index)")
+        string(REPLACE "${_old4}" "#ifdef SUITE_PRESET_KEEP
+bool suitePresetKeeps (const std::string& id);
+#endif
+${_old4}" _sp3 "${_sp3}")
+        file(WRITE ${CMAKE_SOURCE_DIR}/shared/juce/SuiteProcessor.cpp "${_sp3}")
+    endif()
 endif()

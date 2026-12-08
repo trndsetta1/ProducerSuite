@@ -5,7 +5,7 @@ In FL Studio:
 2. Find "Luxe Tune" (Producer Suite) and tick the star.
 3. Put it on your vocal's mixer insert (an effect slot).
 
-Quick start:
+Quick start (most important first):
 - Set KEY and SCALE to your beat (or press LEARN KEY, play the vocal for a few seconds, press it again).
 - Pick INPUT TYPE for the voice (Soprano, Alto / Tenor, Low Male, Instrument, Bass Instrument).
 - RETUNE SPEED 0 ms = the hard "robot" sound. 20-50 ms = natural correction.
@@ -16,7 +16,10 @@ Quick start:
 - MODERN / CLASSIC switches between the simple big-knob view and the full view.
 - ADVANCED opens the vocal chain: Mic Sim, HPF, EQ, De-Esser, Comp, Saturation, Gender, Throat, Width,
   Stereo Restore, Polarity, Delay (synced, Throw, Stereo, filter) and Reverb.
-- 3 skins (Obsidian, Platinum, Royal) and 15 presets.
+- 3 skins (Obsidian, Platinum, Royal) and 17 presets.
+- Presets change the SOUND only: your Key, Scale, Input Type and keyboard notes stay as you set them.
+  Set your key first. On Chromatic (the default) every note snaps to the nearest semitone,
+  so a note sung more than halfway off gets pulled to the wrong neighbour.
 
 Latency depends on Input Type (Soprano 18 ms, Alto / Tenor 29 ms, Low Male 45 ms, Instrument 54 ms, Bass 62 ms);
 FL Studio compensates it automatically for playback. Pick the highest Input Type that fits the voice for the lowest delay.

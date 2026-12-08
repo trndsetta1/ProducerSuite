@@ -623,10 +623,13 @@ public:
         g.drawText (spaced ("PITCH ENGINE LIVE"), pill.withTrimmedLeft (22), juce::Justification::centredLeft);
         // info window (top strip)
         auto info = infoArea.toFloat();
-        g.setColour (T.dim); g.setFont (uiFont (8.5f));
-        g.drawText (spaced ("CURRENT KEY"), info.withHeight (18).translated (0, 2), juce::Justification::centred);
-        g.setColour (T.ink); g.setFont (uiFont (15.0f));
         const int k = juce::roundToInt (getParam (proc, "key")), sc = juce::roundToInt (getParam (proc, "scale"));
+        // Chromatic = snap to the nearest of all 12 notes, which pulls off-pitch notes to the wrong neighbour:
+        // nudge the user to set the song's key
+        g.setColour (sc == 0 ? T.accent2.withAlpha (0.6f + 0.4f * std::sin ((float) frame * 0.08f) * std::sin ((float) frame * 0.08f)) : T.dim);
+        g.setFont (uiFont (8.5f));
+        g.drawText (spaced (sc == 0 ? "SET KEY + SCALE" : "CURRENT KEY"), info.withHeight (18).translated (0, 2), juce::Justification::centred);
+        g.setColour (T.ink); g.setFont (uiFont (15.0f));
         g.drawText (sc == 0 ? juce::String ("Chromatic") : juce::String (kNotes[juce::jlimit (0, 11, k)]) + " " + kScaleNames[juce::jlimit (0, 11, sc)], info.withTrimmedTop (16).withHeight (20), juce::Justification::centred);
         // learn status / messages
         if (status.isNotEmpty())
@@ -905,4 +908,12 @@ private:
 } // namespace
 
 juce::AudioProcessorEditor* createCustomEditor (SuiteProcessor& p) { return new LuxeEditor (p); }
+
+// settings that belong to the song / the singer / the user's layout: presets leave them alone
+bool suitePresetKeeps (const std::string& id)
+{
+    static const char* keep[] = { "key", "scale", "inputtype", "tracking", "livemode", "detune", "skin", "view", "advanced", "bypass", "hold" };
+    for (auto* k : keep) if (id == k) return true;
+    return id.rfind ("note", 0) == 0;   // note0..note11 (removed / bypassed keyboard notes)
+}
 } // namespace suite
