@@ -233,7 +233,7 @@ private:
 };
 
 // two or more buttons bound to a choice parameter
-class Seg : public juce::Component
+class Seg : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     Seg (SuiteProcessor& p, const juce::String& id, juce::StringArray l, bool radio = false) : labels (std::move (l)), radioStyle (radio)
