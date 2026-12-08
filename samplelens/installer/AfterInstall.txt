@@ -1,0 +1,29 @@
+SAMPLELENS IS INSTALLED
+
+QUICK PREVIEW (like macOS Quick Look)
+- SampleLens runs in the tray (the lens icon by the clock).
+- In File Explorer (or on the desktop), click an audio file and press SPACE: it pops up and plays.
+- Press the arrow keys in Explorer to move to the next file: the preview follows.
+- SPACE again or ESC closes it.
+- Works with WAV, AIFF, FLAC, OGG and MP3.
+- You can also right-click an audio file > "Preview with SampleLens", or drag files onto the window.
+
+IN THE PLAYER
+- Drag a selection on the waveform, then drag it (or the "Drag selection" pill) into FL Studio,
+  a folder or a video editor. The dragged audio includes your pitch / speed / reverse settings.
+- Varispeed = speed and pitch together (tape). Pitch = pitch only. Speed = time-stretch only.
+- Play the sample from a MIDI keyboard or your computer keys (A W S E D F T G Y H U J ...; Z / X = octave).
+  Keys tab: Repitch, Keytrack (keeps length) or Slices across the keyboard (equal or by transients).
+- Record button: records what you play to Documents\SampleLens\Recordings.
+- Info tab: all metadata, click any line to copy it.
+- Loudness tab: integrated LUFS, loudness range, true peak, live meters, streaming targets.
+- Export tab: one-click convert to WAV / MP3 / FLAC / OGG / AIFF, or export the selection with effects.
+- Settings tab: remap every keyboard shortcut, Explorer options, start with Windows.
+- Tab switches waveform / spectrogram. Mouse wheel zooms, Shift+wheel scrolls.
+
+IN FL STUDIO (VST3)
+- Options > Manage plugins > Find more plugins, then tick "SampleLens".
+- Load it as an instrument (Channel rack). Drop a file on it and play it from the piano roll.
+
+Windows may show "Windows protected your PC" for this self-built installer:
+click More info > Run anyway.
