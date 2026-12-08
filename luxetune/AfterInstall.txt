@@ -1,0 +1,24 @@
+LUXE TUNE is installed.
+
+In FL Studio:
+1. Options > Manage plugins > Find more plugins (or Start scan).
+2. Find "Luxe Tune" (Producer Suite) and tick the star.
+3. Put it on your vocal's mixer insert (an effect slot).
+
+Quick start:
+- Set KEY and SCALE to your beat (or press LEARN KEY, play the vocal for a few seconds, press it again).
+- Pick INPUT TYPE for the voice (Soprano, Alto / Tenor, Low Male, Instrument, Bass Instrument).
+- RETUNE SPEED 0 ms = the hard "robot" sound. 20-50 ms = natural correction.
+- NATURALIZE relaxes the tuning on held notes, PITCH FLEX only corrects notes the singer gets close to,
+  TRANSITION glides between notes, VIBRATO FLOW adds or removes the singer's own vibrato.
+- Keyboard: click a key to remove that note from the scale, right-click to let that note through untouched.
+- HOLD freezes the current note. FORMANT keeps the natural voice character when pitch moves.
+- MODERN / CLASSIC switches between the simple big-knob view and the full view.
+- ADVANCED opens the vocal chain: Mic Sim, HPF, EQ, De-Esser, Comp, Saturation, Gender, Throat, Width,
+  Stereo Restore, Polarity, Delay (synced, Throw, Stereo, filter) and Reverb.
+- 3 skins (Obsidian, Platinum, Royal) and 15 presets.
+
+Latency is 50 ms; FL Studio compensates it automatically for playback.
+When recording through it live, you will hear that small delay.
+
+Windows may warn that the installer is from an unknown publisher: click More info > Run anyway.
