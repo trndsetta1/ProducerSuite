@@ -1,0 +1,56 @@
+name: Build Sub Seeker (VST3 + installer)
+
+on:
+  push:
+    paths: [overlay.tar.gz]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source + Sub Seeker overlay
+        shell: pwsh
+        run: |
+          tar -xzf src.tar.gz
+          tar -xzf overlay.tar.gz -C ProducerSuite
+      - name: Configure
+        run: cmake -S ProducerSuite -B build -A x64 -DSUITE_ONLY=SubSeeker
+      - name: Build VST3
+        run: cmake --build build --config Release --target SubSeeker_VST3 --parallel
+      - name: Collect plugin
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory vst3 | Out-Null
+          Copy-Item -Recurse build\SubSeeker_artefacts\Release\VST3\* vst3\
+          Get-ChildItem vst3
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build installer .exe
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" ProducerSuite\installer\SubSeeker.iss'
+      - name: Create SHA-256 checksum
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem ProducerSuite\installer\Output\*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          "$hash  $($exe.Name)" | Out-File -Encoding ascii "ProducerSuite\installer\Output\SHA256.txt"
+          "### Installer fingerprint (SHA-256)" >> $env:GITHUB_STEP_SUMMARY
+          "``$hash``  $($exe.Name)" >> $env:GITHUB_STEP_SUMMARY
+      - name: GitHub build attestation
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ProducerSuite/installer/Output/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sub-Seeker-Windows-Installer
+          path: |
+            ProducerSuite/installer/Output/*.exe
+            ProducerSuite/installer/Output/SHA256.txt
