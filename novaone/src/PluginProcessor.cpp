@@ -290,7 +290,7 @@ bool NovaProcessor::saveUserPreset (const String& name, const String& type)
     XmlElement root ("NovaPreset");
     root.setAttribute ("name", name); root.setAttribute ("type", type.isEmpty() ? "USER" : type); root.setAttribute ("author", "User");
     auto* ps = root.createNewChildElement ("Params");
-    for (const auto& d : nova::paramDefs()) ps->setAttribute (d.id, getParam (d.id));
+    for (const auto& d : nova::paramDefs()) ps->setAttribute (juce::Identifier (juce::String (d.id)), (double) getParam (juce::String (d.id)));
     if (auto ex = extraState().createXml()) { ex->setTagName ("Extra"); root.addChildElement (ex.release()); }
     const auto file = userPresetFolder().getChildFile (File::createLegalFileName (name) + ".novapreset");
     const bool ok = root.writeTo (file);
