@@ -1,0 +1,16 @@
+NOVA ONE is installed.
+
+In your DAW
+  - Rescan plug-ins. The synth appears as "NOVA ONE" (instrument, VST3).
+  - The five pedals appear as effects: NOVA SAT-77, NOVA FlutterFLX, NOVA DualWave, NOVA DUB-09 and NOVA Afterglow.
+
+Quick tour
+  - BROWSE opens 500 factory presets: search, filter by type or bank, star your favourites. Up/Down keys audition.
+  - ONE NOTE ENGINE: switch it on, pick a mood (Dark, Emotional, Wavy, Smooth, Cinematic), hold ONE key and a full melody,
+    chords, bass and counter-line play in that key. Press DICE for a new idea, EDIT for the full page, and drag EXPORT MIDI
+    straight into your DAW.
+  - Each oscillator can be Analog, Wavetable or One-Shot. Drag your own WAV/AIFF/FLAC onto an oscillator to use it.
+  - MATRIX: 24 modulation slots. FX: the five pedals in series.
+  - HQ (top right) runs the voices at double sample rate for the cleanest sound.
+
+Your files live in Documents\NOVA ONE (Presets, MIDI exports, Samples).
