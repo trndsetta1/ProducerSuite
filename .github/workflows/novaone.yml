@@ -1,0 +1,51 @@
+name: Build NOVA ONE (VST3 synth + app + FX pedals + installer)
+
+on:
+  push:
+    paths: ['novaone/**', '.github/workflows/novaone.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S novaone -B build -A x64
+
+      - name: Build synth (VST3 + app)
+        run: cmake --build build --config Release --target NovaOne_VST3 NovaOne_Standalone --parallel
+
+      - name: Build FX pedal plug-ins
+        run: cmake --build build --config Release --target NovaFx_Sat_VST3 NovaFx_Flutter_VST3 NovaFx_DualWave_VST3 NovaFx_Dub_VST3 NovaFx_Afterglow_VST3 --parallel
+
+      - name: Show output
+        shell: pwsh
+        run: Get-ChildItem -Recurse build -Filter *.vst3 -Directory | ForEach-Object { $_.FullName }
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" novaone\installer\NovaOne.iss'
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem novaone\installer\Output\*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          "$hash  $($exe.Name)" | Out-File -Encoding ascii "novaone\installer\Output\SHA256.txt"
+          "### Installer fingerprint (SHA-256)" >> $env:GITHUB_STEP_SUMMARY
+          "``$hash``  $($exe.Name)" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-ONE-Windows-Installer
+          path: |
+            novaone/installer/Output/*.exe
+            novaone/installer/Output/SHA256.txt
